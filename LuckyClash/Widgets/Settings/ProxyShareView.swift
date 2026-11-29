@@ -5,6 +5,7 @@ import Darwin
 struct ProxyShareView: View {
     let vpn: PrototypeVPN
     @State private var port = 7890
+    @State private var requiresAuthentication = true
     @State private var username = ""
     @State private var password = ""
     @State private var status: ProxyShareStatus?
@@ -18,6 +19,7 @@ struct ProxyShareView: View {
                     LabeledContent("状态", value: "共享中")
                     LabeledContent("端口", value: "\(status.port)")
                     LabeledContent("协议", value: status.protocols.joined(separator: " / "))
+                    LabeledContent("身份验证", value: status.authenticationRequired ? "已开启" : "未开启")
                     ForEach(localAddresses(), id: \.self) { address in
                         LabeledContent("局域网地址", value: address)
                     }
@@ -26,23 +28,29 @@ struct ProxyShareView: View {
                 } else {
                     TextField("端口", value: $port, format: .number.grouping(.never))
                         .keyboardType(.numberPad)
-                    TextField("用户名", text: $username)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("密码", text: $password)
-                    if !username.isEmpty && !ProxyShareCredentials.validUsername(username) {
-                        Text("用户名不能包含冒号、控制字符或首尾空白，长度最多 255 字节。")
-                            .font(.footnote).foregroundStyle(.red)
-                    }
-                    if !password.isEmpty && !ProxyShareCredentials.validPassword(password) {
-                        Text("密码不能包含控制字符，长度最多 255 字节。")
-                            .font(.footnote).foregroundStyle(.red)
+                    Toggle("需要用户名和密码", isOn: $requiresAuthentication)
+                    if requiresAuthentication {
+                        TextField("用户名", text: $username)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField("密码", text: $password)
+                        if !username.isEmpty && !ProxyShareCredentials.validUsername(username) {
+                            Text("用户名不能包含冒号、控制字符或首尾空白，长度最多 255 字节。")
+                                .font(.footnote).foregroundStyle(.red)
+                        }
+                        if !password.isEmpty && !ProxyShareCredentials.validPassword(password) {
+                            Text("密码不能包含控制字符，长度最多 255 字节。")
+                                .font(.footnote).foregroundStyle(.red)
+                        }
+                    } else {
+                        Text("关闭验证后，局域网中的其他设备无需密码即可使用代理。")
+                            .font(.footnote).foregroundStyle(.orange)
                     }
                     Button("启动共享") { Task { await start() } }
                         .disabled(busy || vpn.status != .connected || !(1024...65535).contains(port)
-                                  || !ProxyShareCredentials.validUsername(username) || !ProxyShareCredentials.validPassword(password))
+                                  || (requiresAuthentication && (!ProxyShareCredentials.validUsername(username) || !ProxyShareCredentials.validPassword(password))))
                 }
             } footer: {
-                Text("共享提供 HTTP 和 SOCKS 代理，当前内核要求用户名和密码。")
+                Text("共享提供 HTTP 和 SOCKS 代理。")
             }
             if vpn.status != .connected { Text("连接 VPN 后可使用共享。").foregroundStyle(.secondary) }
             if let message { Text(message).foregroundStyle(.secondary) }
@@ -61,7 +69,8 @@ struct ProxyShareView: View {
         busy = true
         defer { busy = false }
         do {
-            try await vpn.live.startProxyShare(port: port, username: username, password: password)
+            try await vpn.live.startProxyShare(port: port, username: requiresAuthentication ? username : "",
+                                               password: requiresAuthentication ? password : "")
             password = ""
             await refresh()
         } catch { message = error.localizedDescription }

@@ -29,6 +29,11 @@ test "$(git -C "$work_dir/adapter" rev-parse HEAD)" = "$adapter_revision"
     shasum -a 256 -c "$prototype_dir/sources.sha256"
 )
 
+# Keep the upstream revision pinned and apply the local, reviewable change
+# that permits explicitly requested unauthenticated LAN sharing.
+git -C "$work_dir/core" apply "$prototype_dir/patches/optional_proxy_auth.patch"
+cp "$prototype_dir/patches/optional_proxy_auth_test.go" "$work_dir/core/bind/clash/lucky_proxy_share_test.go"
+
 export GOBIN="$work_dir/bin"
 go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile_version" "github.com/sagernet/gomobile/cmd/gobind@$gomobile_version"
 export PATH="$GOBIN:$PATH"
@@ -78,7 +83,7 @@ cat "$work_dir/sdk.sha256"
 (
     cd "$work_dir/core/bind/clash"
     go test -tags with_gvisor,cmfa,with_quic,no_easytier -count=1 -v \
-        -run '^(TestControlledWireGuardInterop|TestYAMLJSONBridgeOutputIsDeterministic|TestStartSurfacesPacketFlowBridgeDupFailure)$' .
+        -run '^(TestControlledWireGuardInterop|TestYAMLJSONBridgeOutputIsDeterministic|TestStartSurfacesPacketFlowBridgeDupFailure|TestLuckyProxyShareOptionalAuthentication|TestLuckyProxyShareOptionalAuthenticationThroughAPI|TestProxyShareLifecycleSurvivesReloadAndClosesWithService|TestProxyShareRequiresBoundedCredentialsAndRunningService)$' .
 )
 
 install_dir="${LUCKYCLASH_CLASH_FRAMEWORK_DIR:-$prototype_dir/../Frameworks}"

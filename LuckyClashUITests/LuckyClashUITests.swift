@@ -135,6 +135,30 @@ final class LuckyClashUITests: XCTestCase {
     }
 
     @MainActor
+    func testProxyShareAuthenticationChoice() {
+        let app = XCUIApplication()
+        app.launch()
+        app.tabBars.buttons["设置"].tap()
+        let share = app.buttons["局域网共享"]
+        if !share.isHittable { app.swipeUp() }
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        share.tap()
+        let authentication = app.switches["需要用户名和密码"]
+        XCTAssertTrue(authentication.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["密码"].exists)
+        authentication.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        let off = NSPredicate(format: "value == %@", "0")
+        if XCTWaiter.wait(for: [expectation(for: off, evaluatedWith: authentication)], timeout: 3) != .completed {
+            authentication.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(authentication.value as? String, "0")
+        XCTAssertTrue(app.staticTexts["关闭验证后，局域网中的其他设备无需密码即可使用代理。"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.secureTextFields["密码"].exists)
+        authentication.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertTrue(app.secureTextFields["密码"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testLaunchPerformance() throws {
         // This measures how long it takes to launch your application.
         measure(metrics: [XCTApplicationLaunchMetric()]) {

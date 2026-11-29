@@ -2,6 +2,15 @@
 
 本清单以对齐 FlClash 核心能力为目标，结合 iOS `NEPacketTunnelProvider` 约束与当前已集成的 `Clash.xcframework`（ProjectClash）已暴露的原生 API 整理而成，按优先级分为 **P0 → P3**。
 
+## 当前进度（2026-11-29）
+
+- 清单共 39 项：38 项已标记完成，1 项待验证。勾选表示已有实现，不代表所有真机运行场景均已验证。
+- 待验证项为局域网共享的可选鉴权：已通过内核 HTTP、SOCKS 和控制 API 测试，鉴权开关的模拟器界面测试通过，仍需在真机及局域网客户端验证。
+- 最近一次完整模拟器回归通过 121 项单元测试和 5 项界面测试；之后加入的鉴权开关界面测试单独通过。设备构建通过。
+- Packet Tunnel 的真实连接、切网、按需连接和异常退出取证尚需真机验证。当前有已配对且已安装 LuckyClash 的设备，尚未改动其 VPN 状态。
+- 多语言支持已暂缓，目前仅支持简体中文。自定义配置聚合使用来源快照，来源更新后可手动重新生成。
+- 可选鉴权依赖 [本地 Clash 补丁](ClashPrototype/patches/optional_proxy_auth.patch)；框架不由 Git 跟踪，其他开发环境需运行 [构建脚本](ClashPrototype/build.sh) 重建。
+
 ---
 
 ## P0：核心体验与高频痛点
@@ -42,7 +51,7 @@
 
 ### 6. 按需连接（On-Demand）、局域网共享与高级网络设置
 - [x] **按需连接（SSID 排除）**：解除 `LuckyClash/Services/PrototypeVPN.swift` 中 `manager.isOnDemandEnabled = false` 硬编码，利用 iOS 原生 `NEOnDemandRule` 实现信任 Wi-Fi SSID 白名单自动断开、切回蜂窝/其他 Wi-Fi 自动连接。
-- [x] **局域网共享代理（Allow LAN / Proxy Share）**：接入 SDK 的 `startProxyShare:username:password:`、`stopProxyShare:`、`getProxyShareStatus:`，在设置页提供开关、端口、局域网地址展示与可选账密鉴权。
+- [ ] **局域网共享代理（Allow LAN / Proxy Share）**：接入 SDK 的 `startProxyShare:username:password:`、`stopProxyShare:`、`getProxyShareStatus:`，在设置页提供开关、端口、局域网地址展示与可选账密鉴权。已实现可选鉴权并通过内核协议测试，待真机验证。
 - [x] **TUN / 网络参数设置**：在设置页开放 `ClashSetupOptions` / `ClashAppPolicyOptions` 已有能力：IPv6 模式（`tunIPv6Mode`）、IP 查询模式（`ipQueryMode`）、TUN MTU（`tunMTU`）、`includeAllNetworks`、绕过私有地址与仅统计代理流量（`onlyStatisticsProxy`）。
 - [x] **通用请求与订阅设置**：支持自定义订阅请求的 User-Agent（默认与预设/自定义）、证书校验开关、Geo 资源自动更新策略与自定义 Geo 下载源（不局限于单次配置中的 `geox-url`）。
 
@@ -83,6 +92,6 @@
 
 1. ~~**Milestone 1（稳底座 + 顺手度）**：完成 **#1 内存护栏与休眠恢复** + **#2 解除运行中锁定与配置热重载**。~~（已完成）
 2. ~~**Milestone 2（策略与节点核心对齐）**：完成 **#3 多策略组独立选择与实时同步** + **#4 节点搜索/排序/Providers 管理**。~~（已完成）
-3. ~~**Milestone 3（配置覆写与 iOS 原生按需连接）**：完成 **#5 DNS/规则覆写与规则测试** + **#6 按需连接（SSID 排除）与局域网共享**。~~（已完成）
+3. **Milestone 3（配置覆写与 iOS 原生按需连接）**：完成 **#5 DNS/规则覆写与规则测试** + **#6 按需连接（SSID 排除）与局域网共享**。（无鉴权的局域网共享待真机验证）
 4. ~~**Milestone 4（仪表盘与高级诊断）**：完成 **#7 仪表盘卡片与服务检测** + **#8 请求历史/DNS 诊断/STUN** + **#9 控制中心与交互式小组件**。~~（已完成）
-5. ~~**Milestone 5（数据同步与生态完善）**：完成 **#10 备份恢复、自定义配置与国际化**。~~（已完成）
+5. ~~**Milestone 5（数据同步与生态完善）**：完成 **#10 备份恢复、自定义配置与主题外观**。~~（已完成；多语言暂缓）
