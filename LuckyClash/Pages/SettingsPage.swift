@@ -114,7 +114,11 @@ struct SettingsPage: View {
                 }
             }
             .platformGroupedList()
+            #if os(macOS)
+            .navigationTitle("通用")
+            #else
             .navigationTitle("设置")
+            #endif
         }
         .toast(vpn.toast)
     }

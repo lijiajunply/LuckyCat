@@ -17,6 +17,7 @@
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "AC0000000000000000000001"
                BuildableName = "LuckyClashMac.app"
+               BlueprintName = "LuckyClashMac"
                ReferencedContainer = "container:LuckyClash.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
@@ -29,7 +30,11 @@
       shouldUseLaunchSchemeArgsEnv = "YES"
       shouldAutocreateTestPlan = "YES">
       <EnvironmentVariables>
-         <EnvironmentVariable key="LUCKYCLASH_TESTING" value="1" isEnabled="YES"/>
+         <EnvironmentVariable
+            key = "LUCKYCLASH_TESTING"
+            value = "1"
+            isEnabled = "YES">
+         </EnvironmentVariable>
       </EnvironmentVariables>
       <Testables>
          <TestableReference
@@ -60,6 +65,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AC0000000000000000000001"
             BuildableName = "LuckyClashMac.app"
+            BlueprintName = "LuckyClashMac"
             ReferencedContainer = "container:LuckyClash.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -76,6 +82,7 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AC0000000000000000000001"
             BuildableName = "LuckyClashMac.app"
+            BlueprintName = "LuckyClashMac"
             ReferencedContainer = "container:LuckyClash.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>

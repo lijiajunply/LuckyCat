@@ -27,6 +27,24 @@ struct ConnectionPage: View {
     var body: some View {
         NavigationStack {
             PlatformGroupedContent {
+                #if os(macOS)
+                Section {
+                    HStack(spacing: 16) {
+                        Image(systemName: "bolt.shield.fill")
+                            .font(.system(size: 30, weight: .medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 64, height: 64)
+                            .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 15))
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("VPN").font(.system(size: 20, weight: .semibold))
+                            Text("管理代理连接、当前配置与网络出口。")
+                                .font(.platformCallout).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 8)
+                }
+                #endif
                 Section {
                     if vpn.library.profiles.isEmpty {
                         Button("导入配置", systemImage: "document.badge.plus") {
@@ -103,7 +121,11 @@ struct ConnectionPage: View {
                     }
                 }
             }
+            #if os(macOS)
+            .navigationTitle("连接")
+            #else
             .navigationTitle("LuckyClash")
+            #endif
             .toolbar {
                 ToolbarItem(placement: .platformTrailing) {
                     addProfileMenu

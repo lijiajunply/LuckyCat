@@ -50,39 +50,39 @@ extension ToolbarItemPlacement {
     }
 }
 
-// Shared screens use a more readable desktop scale while retaining iOS text styles.
+// Shared screens follow the System Settings text scale on Mac and Dynamic Type on iOS.
 extension Font {
     static var platformBody: Font {
         #if os(macOS)
-        .system(size: 15)
+        .system(size: 13)
         #else
         .body
         #endif
     }
     static var platformCallout: Font {
         #if os(macOS)
-        .system(size: 14)
+        .system(size: 12)
         #else
         .callout
         #endif
     }
     static var platformFootnote: Font {
         #if os(macOS)
-        .system(size: 13)
+        .system(size: 11)
         #else
         .footnote
         #endif
     }
     static var platformCaption: Font {
         #if os(macOS)
-        .system(size: 13)
+        .system(size: 11)
         #else
         .caption
         #endif
     }
     static var platformCaption2: Font {
         #if os(macOS)
-        .system(size: 12)
+        .system(size: 10)
         #else
         .caption2
         #endif
@@ -110,7 +110,7 @@ extension View {
         self
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .frame(maxWidth: 820)
+            .frame(maxWidth: 700)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(nsColor: .windowBackgroundColor))
         #else

@@ -20,7 +20,8 @@ struct LuckyClashMacApp: App {
                     await services.start()
                 }
         }
-        .defaultSize(width: 1100, height: 760)
+        .defaultSize(width: 980, height: 720)
+        .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("导入配置…") {
@@ -40,8 +41,8 @@ struct LuckyClashMacApp: App {
         Settings {
             SettingsPage(vpn: services.vpn, onShowProfile: { _ in openMainWindow() })
                 .font(.platformBody)
-                .controlSize(.large)
-                .environment(\.defaultMinListRowHeight, 40)
+                .controlSize(.regular)
+                .environment(\.defaultMinListRowHeight, 36)
                 .frame(width: 720, height: 650)
                 .modifier(MacAppearance())
                 .tint(AppAppearance.accent(accent))
