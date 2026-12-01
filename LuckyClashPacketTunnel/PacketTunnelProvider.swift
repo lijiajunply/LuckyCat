@@ -22,6 +22,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             let engine = ClashEngine(provider: self)
             self.clash = engine
             self.startCompletion = completionHandler
+            VPNWidgetStatus.connecting.publish()
             engine.start(
                 configurationText: configuration,
                 groupSelections: selection.groupSelections,
@@ -59,10 +60,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         lifecycle.async {
             self.runningProfileID = nil
+            // Refresh widgets as soon as the OS stops the tunnel, even with the app suspended.
+            VPNWidgetStatus.disconnected.publish()
             let finish = {
                 self.lifecycle.async {
                     self.finishStart(PrototypeError.startCancelled)
-                    VPNWidgetStatus.disconnected.publish()
                     completionHandler()
                 }
             }

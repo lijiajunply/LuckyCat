@@ -937,7 +937,6 @@ final class PrototypeVPN {
                 try updated.save()
                 library = updated
                 record("切换策略")
-                publishWidgetStatus()
             } catch { present(error) }
             return
         }
@@ -966,7 +965,6 @@ final class PrototypeVPN {
                 self.library = updated
                 self.issue = nil
                 self.record(member == nil ? "恢复自动选择" : "切换策略")
-                self.publishWidgetStatus()
                 if UserDefaults.standard.object(forKey: "closeConnectionsOnNodeSwitch") as? Bool ?? true {
                     try await self.live.closeAllConnections()
                 }
@@ -1200,7 +1198,6 @@ final class PrototypeVPN {
             if liveGroupsProfileID != profileID || liveGroups != groups {
                 liveGroups = groups
                 liveGroupsProfileID = profileID
-                publishWidgetStatus()
             }
         } catch {
             // Keep the last successful state during a transient socket failure.
@@ -2067,15 +2064,11 @@ final class PrototypeVPN {
         case .invalid, .disconnected: widgetStatus = .disconnected
         case .connecting, .reasserting: widgetStatus = .connecting
         case .connected: widgetStatus = .connected
-        case .disconnecting: widgetStatus = .disconnecting
+        // The provider publishes the off state once the system calls stopTunnel.
+        case .disconnecting: return
         @unknown default: widgetStatus = .unknown
         }
-        let profile = library.profiles.first { $0.id == activeProfileID }
-        let group = profile?.clashGroup
-        let node = group.flatMap { name in
-            profile.flatMap { selectedMember(in: name, profile: $0) }
-        } ?? profile?.selectedOutboundName
-        widgetStatus.publish(group: group, node: node)
+        widgetStatus.publish()
     }
 
     /// Keeps the network page attached to the tunnel's core while it runs.

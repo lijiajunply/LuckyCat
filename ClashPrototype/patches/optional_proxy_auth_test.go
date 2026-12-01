@@ -114,3 +114,85 @@ func TestLuckyProxyShareOptionalAuthenticationThroughAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Switching authentication must replace the listener's policy, including after reload.
+func TestLuckyProxyShareAuthenticationTransitions(t *testing.T) {
+	if err := Setup(testOptions(t)); err != nil {
+		t.Fatal(err)
+	}
+	service, err := NewService(newRecordingPlatform())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	if err := service.Start(helloYAML); err != nil {
+		t.Fatal(err)
+	}
+	port, err := startProxyShareOnAFreePort(t, func(port int32) error {
+		return service.StartProxyShare(port, "", "")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	for _, required := range []bool{true, false, true} {
+		username, password := "", ""
+		if required {
+			username, password = "user", "password"
+		}
+		if err := service.StartProxyShare(int32(port), username, password); err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Reload(helloYAML); err != nil {
+			t.Fatal(err)
+		}
+		var status proxyShareStatus
+		if err := json.Unmarshal([]byte(service.ProxyShareStatusJSON()), &status); err != nil ||
+			!status.Enabled || status.AuthenticationRequired != required {
+			t.Fatalf("authentication=%v: status %+v, error %v", required, status, err)
+		}
+		for _, credentials := range []string{"", "wrong", "password"} {
+			proxy := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+			if credentials != "" {
+				proxy.User = url.UserPassword("user", credentials)
+			}
+			transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
+			client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
+			response, err := client.Get(server.URL)
+			transport.CloseIdleConnections()
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			want := http.StatusNoContent
+			if required && credentials != "password" {
+				want = http.StatusProxyAuthRequired
+				if credentials != "" {
+					want = http.StatusForbidden
+				}
+			}
+			if response.StatusCode != want {
+				t.Fatalf("authentication=%v, credential mode=%q: HTTP %d, want %d", required, credentials, response.StatusCode, want)
+			}
+		}
+		conn, err := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(time.Second))
+		_, writeError := conn.Write([]byte{5, 2, 0, 2})
+		answer := make([]byte, 2)
+		_, readError := io.ReadFull(conn, answer)
+		conn.Close()
+		method := byte(0)
+		if required {
+			method = 2
+		}
+		if writeError != nil || readError != nil || answer[0] != 5 || answer[1] != method {
+			t.Fatalf("authentication=%v: SOCKS method %v, write=%v read=%v", required, answer, writeError, readError)
+		}
+	}
+}

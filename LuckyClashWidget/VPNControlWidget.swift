@@ -7,19 +7,17 @@ private struct VPNControlProvider: ControlValueProvider {
     var previewValue: Bool { false }
 
     func currentValue() async throws -> Bool {
-        let status = VPNWidgetStatus.snapshot()?.status
+        let status = VPNWidgetStatus.snapshot()?.status(at: .now)
         return status == .connected || status == .connecting
     }
 }
 
 @available(iOS 18.0, *)
 struct VPNControlWidget: ControlWidget {
-    static let kind = "LuckyClashVPNControl"
-
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: Self.kind, provider: VPNControlProvider()) { isOn in
+        StaticControlConfiguration(kind: VPNWidgetStatus.controlKind, provider: VPNControlProvider()) { isOn in
             ControlWidgetToggle("LuckyClash", isOn: isOn, action: SetVPNControlIntent()) { active in
-                Label(active ? "已连接" : "未连接", systemImage: active ? "bolt.shield.fill" : "bolt.slash")
+                Label(active ? "开启" : "关闭", systemImage: active ? "checkmark.shield.fill" : "shield.slash")
             }
         }
         .displayName("VPN 连接")

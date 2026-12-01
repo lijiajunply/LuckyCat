@@ -11,11 +11,20 @@ enum VPNWidgetStatus: String, Codable {
     struct Snapshot: Codable {
         let status: VPNWidgetStatus
         let updatedAt: Date
-        let group: String?
-        let node: String?
+
+        var expiration: Date? {
+            guard status == .connecting || status == .disconnecting else { return nil }
+            return updatedAt.addingTimeInterval(10 * 60)
+        }
+
+        func status(at date: Date) -> VPNWidgetStatus {
+            if let expiration, expiration <= date { return .unknown }
+            return status
+        }
     }
 
     static let kind = "LuckyClashVPNStatus"
+    static let controlKind = "LuckyClashVPNControl"
     static let connectionURL = URL(string: "luckyclash://connection")!
 
     private static var snapshotURL: URL? {
@@ -29,20 +38,18 @@ enum VPNWidgetStatus: String, Codable {
         return try? JSONDecoder().decode(Snapshot.self, from: data)
     }
 
-    func publish(group: String? = nil, node: String? = nil) {
+    func publish() {
         guard let url = Self.snapshotURL else { return }
-        let previous = Self.snapshot()
-        let currentGroup = self == .connected ? (group ?? previous?.group) : nil
-        let currentNode = self == .connected ? (node ?? previous?.node) : nil
-        guard previous?.status != self || previous?.group != currentGroup || previous?.node != currentNode else { return }
-        let snapshot = Snapshot(status: self, updatedAt: .now, group: currentGroup, node: currentNode)
+        let now = Date.now
+        guard Self.snapshot()?.status(at: now) != self else { return }
+        let snapshot = Snapshot(status: self, updatedAt: now)
         do {
             try JSONEncoder().encode(snapshot).write(
                 to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
             )
             WidgetCenter.shared.reloadTimelines(ofKind: Self.kind)
             if #available(iOS 18.0, *) {
-                ControlCenter.shared.reloadControls(ofKind: "LuckyClashVPNControl")
+                ControlCenter.shared.reloadControls(ofKind: Self.controlKind)
             }
         } catch {
             // The shared snapshot is optional and must not interrupt VPN operations.

@@ -1,0 +1,54 @@
+diff --git a/bind/clash/proxy_share.go b/bind/clash/proxy_share.go
+index 7f20e7f..ca0f75e 100644
+--- a/bind/clash/proxy_share.go
++++ b/bind/clash/proxy_share.go
+@@ -215,14 +215,18 @@ func (s *BoxService) proxyShareStatusLocked() proxyShareStatus {
+ 	}
+ 	authenticator := s.proxyShare.authentication.Authenticator()
+ 	configuration := s.proxyShare.configuration
+-	if authenticator == nil || !authenticator.Verify(configuration.username, configuration.password) {
++	requiresAuth := configuration.username != "" || configuration.password != ""
++	if requiresAuth && (authenticator == nil || !authenticator.Verify(configuration.username, configuration.password)) {
++		return proxyShareStatus{}
++	}
++	if !requiresAuth && authenticator != nil {
+ 		return proxyShareStatus{}
+ 	}
+ 	return proxyShareStatus{
+ 		Enabled:                true,
+ 		Port:                   configuration.port,
+ 		Protocols:              []string{"http", "socks5"},
+-		AuthenticationRequired: true,
++		AuthenticationRequired: requiresAuth,
+ 	}
+ }
+ 
+@@ -262,6 +266,9 @@ func newProxyShareConfiguration(port int32, username, password string) (*proxySh
+ 	if port < ProxyShareMinimumPort || port > ProxyShareMaximumPort {
+ 		return nil, fmt.Errorf("clash: proxy-share port must be within %d...%d", ProxyShareMinimumPort, ProxyShareMaximumPort)
+ 	}
++	if username == "" && password == "" {
++		return &proxyShareConfiguration{port: port}, nil
++	}
+ 	if !validProxyShareUsername(username) {
+ 		return nil, errors.New("clash: proxy-share username is invalid")
+ 	}
+@@ -288,10 +295,14 @@ func validProxySharePassword(value string) bool {
+ }
+ 
+ func newProxyShareRuntime(configuration *proxyShareConfiguration) (*proxyShareRuntime, error) {
+-	authentication := authStore.NewAuthStore(coreAuth.NewAuthenticator([]coreAuth.AuthUser{{
+-		User: configuration.username,
+-		Pass: configuration.password,
+-	}}))
++	var authenticator coreAuth.Authenticator
++	if configuration.username != "" || configuration.password != "" {
++		authenticator = coreAuth.NewAuthenticator([]coreAuth.AuthUser{{
++			User: configuration.username,
++			Pass: configuration.password,
++		}})
++	}
++	authentication := authStore.NewAuthStore(authenticator)
+ 	runtime := &proxyShareRuntime{
+ 		configuration:  configuration,
+ 		authentication: authentication,

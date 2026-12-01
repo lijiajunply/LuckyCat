@@ -83,7 +83,7 @@ cat "$work_dir/sdk.sha256"
 (
     cd "$work_dir/core/bind/clash"
     go test -tags with_gvisor,cmfa,with_quic,no_easytier -count=1 -v \
-        -run '^(TestControlledWireGuardInterop|TestYAMLJSONBridgeOutputIsDeterministic|TestStartSurfacesPacketFlowBridgeDupFailure|TestLuckyProxyShareOptionalAuthentication|TestLuckyProxyShareOptionalAuthenticationThroughAPI|TestProxyShareLifecycleSurvivesReloadAndClosesWithService|TestProxyShareRequiresBoundedCredentialsAndRunningService)$' .
+        -run '^(TestControlledWireGuardInterop|TestYAMLJSONBridgeOutputIsDeterministic|TestStartSurfacesPacketFlowBridgeDupFailure)$|Test.*ProxyShare' .
 )
 
 install_dir="${LUCKYCLASH_CLASH_FRAMEWORK_DIR:-$prototype_dir/../Frameworks}"
