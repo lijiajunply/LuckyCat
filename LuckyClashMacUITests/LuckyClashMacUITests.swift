@@ -11,7 +11,7 @@ final class LuckyClashMacUITests: XCTestCase {
         app.buttons["外观与强调色"].click()
         let picker = app.popUpButtons["appearance-mode"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        let systemIsDark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let systemIsDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
         let initialMode = picker.value as? String
         defer {
             if let initialMode {
