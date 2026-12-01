@@ -126,7 +126,7 @@ enum ProfileShare {
         let fileURL = folder.appending(path: fileName)
         try data.write(
             to: fileURL,
-            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+            options: PlatformEnvironment.protectedWriteOptions
         )
         return fileURL
     }

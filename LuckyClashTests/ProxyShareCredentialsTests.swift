@@ -1,5 +1,9 @@
 import Testing
+#if os(macOS)
+@testable import LuckyClashMac
+#else
 @testable import LuckyClash
+#endif
 
 struct ProxyShareCredentialsTests {
     @Test func validatesUTF8LengthAndForbiddenCharacters() {

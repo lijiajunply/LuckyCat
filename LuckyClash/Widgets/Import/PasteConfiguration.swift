@@ -12,7 +12,7 @@ struct PasteConfiguration: View {
             Form {
                 Section {
                     TextField("配置名称（可选）", text: $name)
-                        .textInputAutocapitalization(.never)
+                        .platformAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("paste-name")
                 } footer: {
@@ -21,7 +21,7 @@ struct PasteConfiguration: View {
                 TextEditor(text: $text)
                     .font(.body.monospaced())
                     .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
+                    .platformAutocapitalization(.never)
                     .frame(minHeight: 200)
                     .accessibilityLabel("配置内容")
                 if let error { Text(error).foregroundStyle(.orange) }

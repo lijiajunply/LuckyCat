@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if os(macOS)
+@testable import LuckyClashMac
+#else
 @testable import LuckyClash
+#endif
 
 struct ConfigurationOverridesTests {
     @Test func logLevelAndRulesMergeWithoutChangingOriginal() throws {

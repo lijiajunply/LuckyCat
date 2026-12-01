@@ -27,11 +27,11 @@ struct ProxyShareView: View {
                         .disabled(busy)
                 } else {
                     TextField("端口", value: $port, format: .number.grouping(.never))
-                        .keyboardType(.numberPad)
+                        .platformKeyboardType(.numberPad)
                     Toggle("需要用户名和密码", isOn: $requiresAuthentication)
                     if requiresAuthentication {
                         TextField("用户名", text: $username)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .platformAutocapitalization(.never).autocorrectionDisabled()
                         SecureField("密码", text: $password)
                         if !username.isEmpty && !ProxyShareCredentials.validUsername(username) {
                             Text("用户名不能包含冒号、控制字符或首尾空白，长度最多 255 字节。")

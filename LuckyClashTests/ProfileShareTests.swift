@@ -2,7 +2,11 @@ import CoreTransferable
 import Foundation
 import Testing
 import UniformTypeIdentifiers
+#if os(macOS)
+@testable import LuckyClashMac
+#else
 @testable import LuckyClash
+#endif
 
 @MainActor
 struct ProfileShareTests {
@@ -111,6 +115,7 @@ struct ProfileShareTests {
     }
 
     @Test func transferableExportsYAMLData() async throws {
+        guard #available(macOS 15.2, *) else { return }
         let profileID = UUID()
         let revision = UUID()
         let yaml = "proxies:\n  - name: SG\n    type: trojan\n"

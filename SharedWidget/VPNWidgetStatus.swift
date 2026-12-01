@@ -1,5 +1,7 @@
 import Foundation
+#if !os(macOS)
 import WidgetKit
+#endif
 
 enum VPNWidgetStatus: String, Codable {
     case disconnected
@@ -39,6 +41,7 @@ enum VPNWidgetStatus: String, Codable {
     }
 
     func publish() {
+        #if !os(macOS)
         guard let url = Self.snapshotURL else { return }
         let now = Date.now
         guard Self.snapshot()?.status(at: now) != self else { return }
@@ -54,5 +57,6 @@ enum VPNWidgetStatus: String, Codable {
         } catch {
             // The shared snapshot is optional and must not interrupt VPN operations.
         }
+        #endif
     }
 }

@@ -54,9 +54,9 @@ struct BackupRestoreView: View {
             }
             Section {
                 TextField("HTTPS 文件地址", text: $webDAVURL)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformKeyboardType(.URL).platformAutocapitalization(.never).autocorrectionDisabled()
                 TextField("用户名", text: $webDAVUsername)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("WebDAV 密码", text: $webDAVPassword)
                 Button("上传加密备份") { Task { await upload() } }
                     .disabled(password.isEmpty || webDAVURL.isEmpty || vpn.busy || vpn.switchingProfile || restoring)

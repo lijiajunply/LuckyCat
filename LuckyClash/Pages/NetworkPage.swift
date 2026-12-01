@@ -92,7 +92,7 @@ struct NetworkPage: View {
             .toast(vpn.toast)
             .searchable(
                 text: $search,
-                placement: .navigationBarDrawer(displayMode: .always),
+                placement: .automatic,
                 prompt: searchPrompt
             )
             .toolbar { toolbarContent }
@@ -456,7 +456,7 @@ struct NetworkPage: View {
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
         switch feed {
         case .connections:
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .platformTrailing) {
                 Button {
                     Task { await store.closeAllConnections() }
                 } label: {
@@ -466,7 +466,7 @@ struct NetworkPage: View {
                 .disabled(store.connections.isEmpty || store.status != .streaming)
             }
         case .requests:
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .platformTrailing) {
                 Menu {
                     Picker("排序", selection: $requestSort) {
                         ForEach(RequestSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -486,7 +486,7 @@ struct NetworkPage: View {
                 }.accessibilityLabel("请求历史操作")
             }
         case .logs:
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .platformTrailing) {
                 Menu {
                     Menu("内核日志级别") {
                         ForEach(ClashLogEntry.Level.allCases, id: \.self) { item in

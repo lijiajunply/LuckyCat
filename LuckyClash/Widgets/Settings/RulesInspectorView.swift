@@ -28,7 +28,7 @@ struct RulesInspectorView: View {
         List {
             Section("模拟匹配") {
                 TextField("域名或 IP", text: $target)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 Button("模拟匹配", systemImage: "play.circle") {
                     Task { await simulate() }
                 }
@@ -38,9 +38,9 @@ struct RulesInspectorView: View {
             }
             Section("生效规则") {
                 TextField("关键词", text: $query).disabled(hitsOnly)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 TextField("类型，例如 DOMAIN-SUFFIX", text: $type).disabled(hitsOnly)
-                    .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    .platformAutocapitalization(.characters).autocorrectionDisabled()
                 if live { Toggle("仅显示有命中记录的规则", isOn: $hitsOnly) }
                 if let error { Text(error).foregroundStyle(.red) }
                 if let page {

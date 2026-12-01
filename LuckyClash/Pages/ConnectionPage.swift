@@ -1,7 +1,9 @@
 import NetworkExtension
 import SwiftUI
 import Charts
+#if !os(macOS)
 import UIKit
+#endif
 
 struct ConnectionPage: View {
     @Environment(\.openURL) private var openURL
@@ -103,7 +105,7 @@ struct ConnectionPage: View {
             }
             .navigationTitle("LuckyClash")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .platformTrailing) {
                     addProfileMenu
                 }
             }
@@ -152,11 +154,13 @@ struct ConnectionPage: View {
             } label: {
                 Label("从 URL 导入", systemImage: "link")
             }
+            #if !os(macOS)
             Button {
                 onImportQR()
             } label: {
                 Label("二维码导入", systemImage: "qrcode.viewfinder")
             }
+            #endif
         } label: {
             Image(systemName: "plus.circle")
                 .font(.title3)
@@ -451,8 +455,11 @@ struct ConnectionPage: View {
     }
 
     private func refreshNetworkDetection() {
+        guard !PlatformEnvironment.isTesting else { return }
         detection.refresh()
+        #if !os(macOS)
         services.refresh()
+        #endif
     }
 
     @ViewBuilder private var networkDetectionSection: some View {
@@ -493,6 +500,7 @@ struct ConnectionPage: View {
                 }
             }
 
+            #if !os(macOS)
             DisclosureGroup(isExpanded: $showingServiceStatus) {
                 ForEach(ServiceTarget.allCases) { target in
                     HStack {
@@ -524,6 +532,7 @@ struct ConnectionPage: View {
                 }
             }
             .accessibilityIdentifier("service-status")
+            #endif
         } header: {
             HStack {
                 Text("网络检测")
@@ -544,7 +553,11 @@ struct ConnectionPage: View {
                 .accessibilityIdentifier("refresh-network-detection")
             }
         } footer: {
+            #if os(macOS)
+            Text("检测当前出口 IP，结果取决于当前路由。")
+            #else
             Text("检测当前出口 IP、服务连通性与可识别的地区限制，结果取决于当前路由。")
+            #endif
         }
     }
 
@@ -624,7 +637,7 @@ struct ConnectionPage: View {
     }
 
     private var isRunningForPreviews: Bool {
-        ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+        ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" || PlatformEnvironment.isTesting
     }
 
     private func nodeSubtitle(_ profile: Profile) -> String {
@@ -645,7 +658,11 @@ struct ConnectionPage: View {
         switch issue {
         case .permission:
             Button("打开系统设置", systemImage: "gearshape") {
+                #if os(macOS)
+                if let url = URL(string: "x-apple.systempreferences:com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension") { openURL(url) }
+                #else
                 if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                #endif
             }
         case .configuration:
             Button("前往配置", systemImage: "folder") { onShowProfiles() }
@@ -661,5 +678,9 @@ struct ConnectionPage: View {
 }
 
 enum AppDisclosure {
+    #if os(macOS)
+    static let text = "LuckyClash 将配置和凭据保存在本机。纳入 VPN 路由的 IP 流量和 DNS 请求由所选远端转发，系统网络例外可走普通网络。连接需要允许网络系统扩展和 VPN 配置。断开后恢复普通网络。网络页的连接与日志只保留在内存中。LuckyClash 不上传配置、流量或诊断。"
+    #else
     static let text = "LuckyClash 将配置和凭据保存在本机。纳入系统 VPN 路由的 IP 流量和 DNS 请求由你选择的远端转发。远端地址和 iOS 系统例外可走普通网络。断开后，iOS 可能恢复普通网络访问。网络页的连接与日志只保留在内存中。LuckyClash 不上传配置、流量或诊断。"
+    #endif
 }

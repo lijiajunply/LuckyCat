@@ -6,15 +6,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var clash: ClashEngine?
     private var startCompletion: ((Error?) -> Void)?
     private var runningProfileID: UUID?
+    #if os(macOS)
+    private var userMonitor: DispatchSourceTimer?
+    #endif
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         lifecycle.async {
-            guard self.startCompletion == nil else {
+            guard self.startCompletion == nil, self.clash == nil else {
                 completionHandler(PrototypeError.engineStartup)
                 return
             }
+            #if os(macOS)
+            do {
+                let values = (self.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
+                try MacTunnelSession.claim(values)
+                self.monitorUserSession()
+            } catch { completionHandler(error); return }
+            #endif
             guard let selection = self.clashSelection(),
                   let configuration = try? selection.configuration() else {
+                #if os(macOS)
+                self.releaseUserSession()
+                #endif
                 VPNWidgetStatus.disconnected.publish()
                 completionHandler(PrototypeError.missingConfiguration)
                 return
@@ -32,6 +45,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 self.lifecycle.async {
                     guard self.clash === engine else { return }
                     if error != nil {
+                        #if os(macOS)
+                        self.releaseUserSession()
+                        #endif
                         self.clash = nil
                     } else {
                         self.runningProfileID = selection.profileID
@@ -60,10 +76,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         lifecycle.async {
             self.runningProfileID = nil
+            #if os(macOS)
+            self.userMonitor?.cancel()
+            self.userMonitor = nil
+            macControlServer.invalidateClients()
+            #endif
             // Refresh widgets as soon as the OS stops the tunnel, even with the app suspended.
             VPNWidgetStatus.disconnected.publish()
             let finish = {
                 self.lifecycle.async {
+                    #if os(macOS)
+                    self.releaseUserSession()
+                    #endif
                     self.finishStart(PrototypeError.startCancelled)
                     completionHandler()
                 }
@@ -139,6 +163,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             completionHandler?(try? JSONEncoder().encode(reply))
         }
     }
+
+    #if os(macOS)
+    private func releaseUserSession() {
+        let directory = try? MacTunnelSession.runtimeDirectory()
+        userMonitor?.cancel()
+        userMonitor = nil
+        macControlServer.invalidateClients()
+        MacTunnelSession.release()
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    private func monitorUserSession() {
+        userMonitor?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: lifecycle)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in
+            guard let self, MacTunnelSession.owner != MacControlTransport.consoleUID else { return }
+            macControlServer.invalidateClients()
+            self.userMonitor?.cancel()
+            self.userMonitor = nil
+            self.cancelTunnelWithError(PrototypeError.startCancelled)
+        }
+        userMonitor = timer
+        timer.resume()
+    }
+    #endif
 
     private func clashSelection() -> TunnelReloadMessage.Selection? {
         guard let provider = protocolConfiguration as? NETunnelProviderProtocol,

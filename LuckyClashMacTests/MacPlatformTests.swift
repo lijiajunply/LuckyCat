@@ -1,0 +1,156 @@
+import Darwin
+import Foundation
+import NetworkExtension
+import Testing
+@testable import LuckyClashMac
+
+struct MacPlatformTests {
+    @Test func privateAtomicWriteAndSymlinkRejection() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "private.yaml")
+        try PlatformEnvironment.write(Data("secret".utf8), to: file)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "secret")
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        try PlatformEnvironment.write(Data("replacement".utf8), to: file)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "replacement")
+        let link = root.appending(path: "link.yaml")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        #expect(throws: (any Error).self) { try PlatformEnvironment.write(Data(), to: link) }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "replacement")
+    }
+
+    @Test func rejectsOversizedUnixSocketPath() {
+        let root = URL(fileURLWithPath: "/" + String(repeating: "x", count: 105))
+        #expect(throws: (any Error).self) { try PlatformEnvironment.controlSocket(in: root) }
+    }
+
+    @Test func binaryTransportPreservesBytesAndReportsClosedPeer() throws {
+        var pair: [Int32] = [-1, -1]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        defer { Darwin.close(pair[0]); Darwin.close(pair[1]) }
+        var flag: Int32 = 1
+        setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &flag, socklen_t(MemoryLayout.size(ofValue: flag)))
+        let payload = Data((0..<4096).map { UInt8(truncatingIfNeeded: $0) })
+        #expect(MacControlTransport.writeAll(payload, to: pair[0]))
+        var buffer = [UInt8](repeating: 0, count: payload.count)
+        #expect(recv(pair[1], &buffer, buffer.count, MSG_WAITALL) == payload.count)
+        #expect(Data(buffer) == payload)
+        Darwin.close(pair[1])
+        pair[1] = -1
+        let sent = MacControlTransport.writeAll(payload, to: pair[0])
+        #expect(!sent)
+    }
+
+    @Test func rejectsOtherUsersAndInactiveSessions() {
+        #expect(MacSessionPolicy.mayControl(owner: 501, console: 501, peer: 501))
+        #expect(!MacSessionPolicy.mayControl(owner: 501, console: 502, peer: 501))
+        #expect(!MacSessionPolicy.mayControl(owner: 501, console: 501, peer: 502))
+        #expect(!MacSessionPolicy.mayControl(owner: nil, console: 501, peer: 501))
+        #expect(!MacSessionPolicy.mayControl(owner: 501, console: nil, peer: 501))
+        #expect(!MacSessionPolicy.mayControl(owner: 0, console: 0, peer: 0))
+    }
+
+    @Test @MainActor func backupRestoresPortableProfilesWithFreshRevisions() async throws {
+        let controller = FakeTunnelController()
+        let vpn = PrototypeVPN(tunnel: controller)
+        await vpn.refresh()
+        let yaml = """
+        proxies:
+          - {name: Test, type: ss, server: 192.0.2.1, port: 443, cipher: aes-128-gcm, password: test}
+        proxy-groups:
+          - {name: Proxy, type: select, proxies: [Test]}
+        rules:
+          - MATCH,Proxy
+        """
+        vpn.stage(Data(yaml.utf8))
+        let node = try #require(vpn.imported.first)
+        #expect(vpn.saveImport(named: "Portable", selectedNode: node.id))
+        let original = try #require(vpn.library.selectedProfile)
+        let storedYAML = try vpn.configurationText(for: original)
+        let backup = try vpn.exportBackup(password: "test-password")
+        try await vpn.restoreBackup(backup, password: "test-password")
+        let restored = try #require(vpn.library.selectedProfile)
+        #expect(restored.id == original.id)
+        #expect(restored.name == original.name)
+        #expect(restored.clashRevision != original.clashRevision)
+        #expect(try vpn.configurationText(for: restored) == storedYAML)
+        #expect(controller.startCount == 0)
+        if let revision = original.clashRevision { ClashTunnelStore.remove(revision: revision) }
+        if let revision = restored.clashRevision { ClashTunnelStore.remove(revision: revision) }
+        if let revision = original.effectiveRevision { ClashTunnelStore.remove(revision: revision) }
+        if let revision = restored.effectiveRevision { ClashTunnelStore.remove(revision: revision) }
+        try? FileManager.default.removeItem(at: PlatformEnvironment.applicationSupportDirectory.appending(path: "Profiles.json"))
+    }
+
+    @Test func runtimeConfigRemovesListenersAndConfinesProviderFiles() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resources = root.appending(path: "resources")
+        let runtime = root.appending(path: "runtime")
+        try PlatformEnvironment.privateDirectory(resources)
+        let yaml = """
+        mixed-port: 7890
+        external-controller: 0.0.0.0:9090
+        allow-lan: true
+        dns: {listen: '0.0.0.0:53', enable: true}
+        proxy-providers:
+          Remote: {type: http, url: 'https://example.com/nodes.yaml', path: '/etc/unsafe'}
+        rules: [MATCH,DIRECT]
+        """
+        let text = try MacConfigurationPolicy.prepare(yaml, resources: resources, runtime: runtime)
+        let json = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(json["mixed-port"] == nil)
+        #expect(json["external-controller"] == nil)
+        #expect(json["allow-lan"] as? Bool == false)
+        #expect((json["dns"] as? [String: Any])?["listen"] == nil)
+        let providers = try #require(json["proxy-providers"] as? [String: [String: Any]])
+        let path = try #require(providers["Remote"]?["path"] as? String)
+        #expect(path.hasPrefix(runtime.appending(path: "working/providers").path + "/"))
+        let unsafe = "proxy-providers: {Local: {type: file, path: '/etc/passwd'}}"
+        #expect(throws: (any Error).self) {
+            try MacConfigurationPolicy.prepare(unsafe, resources: resources, runtime: runtime)
+        }
+    }
+
+    @Test @MainActor func preparationFailureEndsBusyStateWithoutStartingVPN() async {
+        let controller = FakeTunnelController()
+        controller.preparationFailure = MacSystemExtensionService.Failure(message: "授权被拒绝")
+        let vpn = PrototypeVPN(tunnel: controller)
+        await vpn.connect()
+        #expect(!vpn.busy)
+        #expect(!vpn.requestingConnection)
+        #expect(vpn.connectionPreparation == nil)
+        #expect(vpn.message == "授权被拒绝")
+        #expect(controller.startCount == 0)
+        #expect(controller.saveCount == 0)
+    }
+
+    @Test @MainActor func quitChecksExistingManagerEvenWithoutVisibleWindow() async throws {
+        let controller = FakeTunnelController()
+        let vpn = PrototypeVPN(tunnel: controller)
+        try await vpn.disconnectForTermination()
+        #expect(controller.loadCount == 2)
+        #expect(controller.startCount == 0)
+    }
+
+    @Test @MainActor func activationRequiresApplicationsDirectory() {
+        #expect(MacSystemExtensionService.validInstallation(URL(fileURLWithPath: "/Applications/LuckyClashMac.app")))
+        #expect(!MacSystemExtensionService.validInstallation(URL(fileURLWithPath: "/tmp/LuckyClashMac.app")))
+        #expect(!MacSystemExtensionService.validInstallation(URL(fileURLWithPath: "/Applications/Other/LuckyClashMac.app")))
+    }
+}
+
+@MainActor
+private final class FakeTunnelController: TunnelController {
+    var preparationFailure: Error?
+    var loadCount = 0
+    var saveCount = 0
+    var startCount = 0
+    func prepare() async throws { if let preparationFailure { throw preparationFailure } }
+    func load() async throws -> NETunnelProviderManager? { loadCount += 1; return nil }
+    func save(_ manager: NETunnelProviderManager) async throws { saveCount += 1 }
+    func start(_ session: NETunnelProviderSession) throws { startCount += 1 }
+    func stop(_ connection: NEVPNConnection) {}
+}

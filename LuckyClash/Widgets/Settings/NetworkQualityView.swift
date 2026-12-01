@@ -169,7 +169,7 @@ struct NetworkQualityView: View {
             }
             Section("NAT 检测") {
                 TextField("STUN 服务器", text: $stunServer)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                     .disabled(diagnostics.stunRunning)
                 if diagnostics.stunRunning {
                     ProgressView(diagnostics.stunProgress)

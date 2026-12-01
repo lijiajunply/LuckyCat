@@ -35,13 +35,15 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
     /// tunnel hands to `ClashSetup`. The simulator gives each process its own
     /// container, so there is no live channel there.
     static var socketPath: String? {
-        #if targetEnvironment(simulator)
+        #if os(macOS)
+        return MacControlRelay.shared.socketPath()
+        #elseif targetEnvironment(simulator)
         return nil
         #else
         guard let root = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.com.luckyfish.LuckyClash"
+            forSecurityApplicationGroupIdentifier: PlatformEnvironment.appGroup
         ) else { return nil }
-        return root.appending(path: "clash.sock").path
+        return try? PlatformEnvironment.controlSocket(in: root)
         #endif
     }
 

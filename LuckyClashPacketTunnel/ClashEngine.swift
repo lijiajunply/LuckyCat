@@ -20,7 +20,7 @@ final class ClashEngine: NSObject, @unchecked Sendable {
             switch self {
             case .configuration: "Clash 配置不可用，请重新导入。"
             case .core(let message): message
-            case .networkSettings: "iOS 无法应用隧道网络设置。"
+            case .networkSettings: "系统无法应用隧道网络设置。"
             case .bridge(let message): message
             }
         }
@@ -34,7 +34,7 @@ final class ClashEngine: NSObject, @unchecked Sendable {
     private static let ownTunnelFlag: UInt32 = 1 << 10
     // The SDK sets Go's soft limit to 75% of this budget. Leave room for
     // Swift, NetworkExtension and the packet bridge outside the Go heap.
-    private static let memoryBudget: Int64 = 48 * 1024 * 1024
+    private static let memoryBudget: Int64 = PlatformEnvironment.memoryBudget
 
     private let provider: NEPacketTunnelProvider
     private let lifecycle = DispatchQueue(label: "com.luckyfish.LuckyClash.clash.lifecycle")
@@ -79,6 +79,9 @@ final class ClashEngine: NSObject, @unchecked Sendable {
                 let service = try makeService()
                 stateLock.withLock { self.service = service }
 
+                #if os(macOS)
+                let configurationText = try self.macRuntimeConfiguration(configurationText)
+                #endif
                 let outcome = service.startClassified(configurationText)
                 let errorClass = outcome?.errorClass ?? "unknown"
                 if !errorClass.isEmpty, errorClass != ClashCoreOutcomeCommitted {
@@ -89,7 +92,7 @@ final class ClashEngine: NSObject, @unchecked Sendable {
                 Self.log.notice("clash core started: \(ClashVersion(), privacy: .public)")
                 completion(nil)
             } catch {
-                Self.log.error("clash start failed: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("clash start failed")
                 recordStartupExplanation(previous: false)
                 stopLocked()
                 completion(error)
@@ -118,6 +121,12 @@ final class ClashEngine: NSObject, @unchecked Sendable {
                 finish(.rejected, "无法读取待应用的配置。")
                 return
             }
+            #if os(macOS)
+            guard let configuration = try? self.macRuntimeConfiguration(configuration) else {
+                finish(.rejected, "无法准备 macOS 运行配置，当前连接保留原配置。")
+                return
+            }
+            #endif
             let result = service.reloadClassified(configuration)
             switch result?.errorClass {
             case "", ClashCoreOutcomeCommitted:
@@ -248,12 +257,29 @@ final class ClashEngine: NSObject, @unchecked Sendable {
         // instead of adding a product subdirectory.
         let container = try sharedContainer()
         let options = ClashSetupOptions()
-        options.basePath = container.path
+        #if os(macOS)
+        let runtime = try MacTunnelSession.runtimeDirectory()
+        options.basePath = runtime.path
+        #else
+        let runtime = container
+        options.basePath = runtime.path
+        #endif
+        #if os(macOS)
+        options.workingPath = runtime.appending(path: "working").path
+        options.tempPath = runtime.appending(path: "temp").path
+        options.startupPhaseLogPath = runtime.appending(path: "startup-phases.log").path
+        try PlatformEnvironment.privateDirectory(runtime.appending(path: "working"))
+        #else
         options.workingPath = container.appending(path: "working").path
         options.tempPath = container.appending(path: "temp").path
         options.startupPhaseLogPath = container.appending(path: "startup-phases.log").path
+        #endif
         options.timeZone = TimeZone.current.identifier
+        #if os(macOS)
+        options.runtimeProfile = ClashRuntimeProfileMacOSPacketTunnel
+        #else
         options.runtimeProfile = ClashRuntimeProfileIOSPacketTunnel
+        #endif
         options.memoryLimit = Self.memoryBudget
         options.memoryPressureShed = true
         options.logMaxLines = 500
@@ -265,13 +291,17 @@ final class ClashEngine: NSObject, @unchecked Sendable {
         options.ipQueryMode = settings?[TunnelNetworkOptions.queryMode] as? String ?? "config"
         options.tunMTU = settings?[TunnelNetworkOptions.mtu] as? Int ?? 0
         options.disablePersistentCache = false
+        #if os(macOS)
+        options.persistentCacheDirectory = runtime.appending(path: "cache").path
+        #else
         options.persistentCacheDirectory = URL.applicationSupportDirectory.path
+        #endif
 
         var error: NSError?
         if !ClashSetup(options, &error) {
             throw error ?? Failure.core("Clash 内核初始化失败。")
         }
-        socketPath = container.appending(path: "clash.sock").path
+        socketPath = try PlatformEnvironment.controlSocket(in: runtime)
         collectPreviousEvidence()
         let monitor = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: lifecycle)
         monitor.setEventHandler {
@@ -332,17 +362,18 @@ final class ClashEngine: NSObject, @unchecked Sendable {
         return service
     }
 
+    #if os(macOS)
+    private func macRuntimeConfiguration(_ text: String) throws -> String {
+        let resources = try sharedContainer().appending(path: "working", directoryHint: .isDirectory)
+        let runtime = try MacTunnelSession.runtimeDirectory()
+        try MacConfigurationPolicy.stageGeodata(from: resources, runtime: runtime)
+        return try MacConfigurationPolicy.prepare(text, resources: resources, runtime: runtime)
+    }
+    #endif
+
     private func sharedContainer() throws -> URL {
-        #if targetEnvironment(simulator)
-        let root = URL.applicationSupportDirectory
-        #else
-        guard let root = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.com.luckyfish.LuckyClash"
-        ) else {
-            throw PrototypeError.sharedContainerUnavailable
-        }
-        #endif
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try PlatformEnvironment.sharedContainer()
+        try PlatformEnvironment.privateDirectory(root)
         return root
     }
 

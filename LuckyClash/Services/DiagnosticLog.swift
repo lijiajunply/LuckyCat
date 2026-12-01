@@ -87,17 +87,12 @@ final class DiagnosticLog {
     private func save() -> Bool {
         guard let fileURL else { return false }
         do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try JSONEncoder().encode(records).write(
-                to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-            )
+            try PlatformEnvironment.write(JSONEncoder().encode(records), to: fileURL)
             return true
         } catch { return false }
     }
 
     static var defaultFileURL: URL {
-        URL.applicationSupportDirectory.appending(path: "Diagnostics.json")
+        PlatformEnvironment.applicationSupportDirectory.appending(path: "Diagnostics.json")
     }
 }

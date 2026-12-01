@@ -1,3 +1,4 @@
+#if !os(macOS)
 import AppIntents
 import Foundation
 import NetworkExtension
@@ -142,3 +143,5 @@ struct LuckyClashShortcuts: AppShortcutsProvider {
         AppShortcut(intent: DisconnectVPNIntent(), phrases: ["用 \(.applicationName) 断开 VPN"], shortTitle: "断开 VPN", systemImageName: "bolt.slash")
     }
 }
+
+#endif

@@ -1,3 +1,4 @@
+#if !os(macOS)
 import SwiftUI
 
 @main
@@ -15,3 +16,5 @@ struct LuckyClashApp: App {
         }
     }
 }
+
+#endif

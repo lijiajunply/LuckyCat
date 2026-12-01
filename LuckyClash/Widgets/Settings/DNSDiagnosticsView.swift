@@ -13,7 +13,7 @@ struct DNSDiagnosticsView: View {
         Form {
             Section("查询") {
                 TextField("域名", text: $domain)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 Picker("记录类型", selection: $type) {
                     ForEach(["A", "AAAA", "CNAME", "TXT", "MX"], id: \.self) { Text($0).tag($0) }
                 }

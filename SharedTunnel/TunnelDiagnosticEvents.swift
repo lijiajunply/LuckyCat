@@ -28,10 +28,8 @@ nonisolated enum TunnelDiagnosticEvents {
         guard let directory = directory(),
               let data = try? JSONEncoder().encode(event) else { return }
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: directory.appending(path: event.id.uuidString), options: [
-                .atomic, .completeFileProtectionUntilFirstUserAuthentication
-            ])
+            try PlatformEnvironment.privateDirectory(directory)
+            try PlatformEnvironment.write(data, to: directory.appending(path: event.id.uuidString))
         } catch { return }
 
         let files = pending()
@@ -59,7 +57,7 @@ nonisolated enum TunnelDiagnosticEvents {
         #if targetEnvironment(simulator)
         return nil
         #else
-        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.luckyfish.LuckyClash")?
+        return (try? PlatformEnvironment.sharedContainer())?
             .appending(path: "TunnelDiagnostics", directoryHint: .isDirectory)
         #endif
     }

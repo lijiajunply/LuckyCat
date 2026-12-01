@@ -183,6 +183,9 @@ enum PrototypeStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: revision.uuidString
         ]
+        #if os(macOS)
+        attributes[kSecUseDataProtectionKeychain as String] = true
+        #endif
         #if !targetEnvironment(simulator)
         attributes[kSecAttrAccessGroup as String] = group
         #endif

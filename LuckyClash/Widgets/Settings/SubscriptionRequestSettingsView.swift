@@ -15,7 +15,7 @@ struct SubscriptionRequestSettingsView: View {
                 }
                 if userAgentMode == "custom" {
                     TextField("User-Agent", text: $customUserAgent)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .platformAutocapitalization(.never).autocorrectionDisabled()
                 }
                 Toggle("校验服务器证书", isOn: $verifyCertificate)
             } header: {

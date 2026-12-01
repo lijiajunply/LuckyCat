@@ -15,23 +15,18 @@ nonisolated enum ClashTunnelStore {
     static let selectionsKey = "clashSelections"
     static let modeKey = "clashMode"
 
-    private static let group = "group.com.luckyfish.LuckyClash"
-
     static func save(_ text: String, profileID: UUID, revision: UUID) throws {
         guard let data = text.data(using: .utf8),
               !data.isEmpty, data.count <= maximumConfigurationBytes else {
             throw PrototypeError.missingConfiguration
         }
         let url = try file(for: revision)
-        try data.write(
-            to: url,
-            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        )
+        try PlatformEnvironment.write(data, to: url)
     }
 
     static func load(profileID: UUID, revision: UUID) throws -> String {
         let url = try file(for: revision)
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? PlatformEnvironment.read(url, maximumBytes: maximumConfigurationBytes),
               data.count <= maximumConfigurationBytes,
               let text = String(data: data, encoding: .utf8), !text.isEmpty else {
             throw PrototypeError.missingConfiguration
@@ -46,19 +41,9 @@ nonisolated enum ClashTunnelStore {
     }
 
     private static func file(for revision: UUID) throws -> URL {
-        #if targetEnvironment(simulator)
-        let root = URL.applicationSupportDirectory
-        #else
-        guard let root = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: group
-        ) else {
-            throw PrototypeError.sharedContainerUnavailable
-        }
-        #endif
+        let root = try PlatformEnvironment.sharedContainer()
         let directory = root.appending(path: "ClashConfigs", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true
-        )
+        try PlatformEnvironment.privateDirectory(directory)
         return directory.appending(path: revision.uuidString + ".yaml")
     }
 }

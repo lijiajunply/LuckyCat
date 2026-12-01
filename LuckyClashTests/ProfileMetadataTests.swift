@@ -1,7 +1,11 @@
 import Foundation
 import NetworkExtension
 import Testing
+#if os(macOS)
+@testable import LuckyClashMac
+#else
 @testable import LuckyClash
+#endif
 
 @MainActor
 struct ProfileMetadataTests {

@@ -61,7 +61,7 @@ struct ConnectionDetailView: View {
                 }
             }
             .navigationTitle("连接详情")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineTitle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }

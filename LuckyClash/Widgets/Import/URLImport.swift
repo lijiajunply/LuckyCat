@@ -13,7 +13,7 @@ struct URLImport: View {
             Form {
                 Section {
                     TextField("配置名称（可选）", text: $name)
-                        .textInputAutocapitalization(.never)
+                        .platformAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("url-name")
                 } footer: {
@@ -21,9 +21,9 @@ struct URLImport: View {
                 }
                 Section {
                     TextField("https://example.com/config.yaml", text: $text)
-                        .keyboardType(.URL)
+                        .platformKeyboardType(.URL)
                         .textContentType(.URL)
-                        .textInputAutocapitalization(.never)
+                        .platformAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("url-field")
                 } footer: {

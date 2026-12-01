@@ -1,5 +1,9 @@
 import Testing
+#if os(macOS)
+@testable import LuckyClashMac
+#else
 @testable import LuckyClash
+#endif
 
 struct TunnelNetworkOptionsTests {
     @Test func ssidLimitCountsUTF8Bytes() {

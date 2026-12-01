@@ -5,7 +5,6 @@ struct TunnelSnapshot: Codable {
     static let supportedSchemas: Set<Int> = [1, 2]
     static let profileKey = "profileID"
     static let revisionKey = "snapshotRevision"
-    private static let group = "group.com.luckyfish.LuckyClash"
 
     let schemaVersion: Int
     let profileID: UUID
@@ -38,7 +37,7 @@ struct TunnelSnapshot: Codable {
         let url = try file(for: revision)
         try PrototypeStore.save(credentials, revision: revision)
         do {
-            try JSONEncoder().encode(snapshot).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try PlatformEnvironment.write(JSONEncoder().encode(snapshot), to: url)
         } catch {
             PrototypeStore.remove(revision: revision)
             throw error
@@ -76,7 +75,7 @@ struct TunnelSnapshot: Codable {
             dnsServers: snapshot.dnsServers, routePlan: plan
         )
         let url = try file(for: revision)
-        try JSONEncoder().encode(updated).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try PlatformEnvironment.write(JSONEncoder().encode(updated), to: url)
     }
 
     static func remove(revision: UUID) {
@@ -86,7 +85,7 @@ struct TunnelSnapshot: Codable {
 
     private static func record(profileID: UUID, revision: UUID) throws -> Self {
         let url = try file(for: revision)
-        guard let data = try? Data(contentsOf: url),
+        guard let data = try? PlatformEnvironment.read(url, maximumBytes: 1024 * 1024),
               let snapshot = try? JSONDecoder().decode(Self.self, from: data),
               supportedSchemas.contains(snapshot.schemaVersion),
               snapshot.profileID == profileID, snapshot.revision == revision else {
@@ -96,16 +95,9 @@ struct TunnelSnapshot: Codable {
     }
 
     private static func file(for revision: UUID) throws -> URL {
-        #if targetEnvironment(simulator)
-        // The simulator exercises App storage without a provisioned Extension.
-        let root = URL.applicationSupportDirectory
-        #else
-        guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
-            throw PrototypeError.sharedContainerUnavailable
-        }
-        #endif
+        let root = try PlatformEnvironment.sharedContainer()
         let directory = root.appending(path: "TunnelSnapshots", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try PlatformEnvironment.privateDirectory(directory)
         return directory.appending(path: revision.uuidString + ".json")
     }
 }

@@ -1,3 +1,4 @@
+#if !os(macOS)
 import NetworkExtension
 import SwiftUI
 import UniformTypeIdentifiers
@@ -245,4 +246,6 @@ struct ContentView: View {
 #Preview("设置") {
     ContentView(vpn: .preview(), page: .settings)
 }
+#endif
+
 #endif

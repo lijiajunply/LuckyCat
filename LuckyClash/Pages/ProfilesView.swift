@@ -51,7 +51,7 @@ struct ProfilesView: View {
                 .searchable(text: $query, prompt: "搜索节点或策略组")
                 .task(id: "\(vpn.status.rawValue)-\(profile?.id.uuidString ?? "")") { await vpn.refreshLiveGroups() }
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .platformLeading) {
                         Button {
                             onShowInfo()
                         } label: {
@@ -60,7 +60,7 @@ struct ProfilesView: View {
                                 .accessibilityIdentifier("connection-info")
                         }
                     }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .platformTrailing) {
                         latencyToolbarItem
                         if let profile {
                             displayOptions(profile, scroll: scroll)

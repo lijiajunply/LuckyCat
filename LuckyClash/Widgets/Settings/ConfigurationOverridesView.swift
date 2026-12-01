@@ -25,15 +25,15 @@ struct ConfigurationOverridesView: View {
                     }
                 }
                 TextField("Nameserver，每行一个", text: lines("nameservers", \.nameservers), axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 TextField("Fallback，每行一个", text: lines("fallback", \.fallback), axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 TextField("Fake-IP Filter，每行一个", text: lines("fakeIPFilter", \.fakeIPFilter), axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 policy("遵从规则", selection: $draft.dnsRespectRules)
                 policy("IPv6", selection: $draft.dnsIPv6)
                 TextField("Hosts，每行一个域名=IP", text: hosts, axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
             }
             Section("附加规则") {
                 TextField("前置规则，每行一条", text: rules("prependRules", \.prependRules), axis: .vertical)

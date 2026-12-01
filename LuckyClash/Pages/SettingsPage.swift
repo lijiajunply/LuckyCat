@@ -35,11 +35,13 @@ struct SettingsPage: View {
                     } label: {
                         Label("资源管理", systemImage: "externaldrive")
                     }
+                    #if !os(macOS)
                     NavigationLink {
                         ProxyShareView(vpn: vpn)
                     } label: {
                         Label("局域网共享", systemImage: "wifi")
                     }
+                    #endif
                     NavigationLink {
                         AdvancedNetworkView(vpn: vpn)
                     } label: {
@@ -86,6 +88,7 @@ struct SettingsPage: View {
                     } label: {
                         Label("配置兼容性", systemImage: "doc.text")
                     }
+                    #if !os(macOS)
                     NavigationLink {
                         NetworkQualityView()
                     } label: {
@@ -96,6 +99,7 @@ struct SettingsPage: View {
                     } label: {
                         Label("DNS 排查", systemImage: "magnifyingglass")
                     }
+                    #endif
                     NavigationLink {
                         DiagnosticsView(log: vpn.diagnostics)
                     } label: {
@@ -109,7 +113,7 @@ struct SettingsPage: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .platformGroupedList()
             .navigationTitle("设置")
         }
         .toast(vpn.toast)

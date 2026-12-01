@@ -299,7 +299,11 @@ nonisolated final class ClashLatencyTester: @unchecked Sendable {
         options.basePath = base.path
         options.workingPath = working.path
         options.tempPath = temp.path
+        #if os(macOS)
+        options.runtimeProfile = ClashRuntimeProfileMacOSApplication
+        #else
         options.runtimeProfile = ClashRuntimeProfileIOSPacketTunnel
+        #endif
         options.timeZone = TimeZone.current.identifier
         options.systemDNSServerLines = ClashSystemResolverLines()
         options.logMaxLines = 20
@@ -326,9 +330,7 @@ nonisolated final class ClashLatencyTester: @unchecked Sendable {
         #if targetEnvironment(simulator)
         root = URL(fileURLWithPath: "/tmp/lc-latency-engine", isDirectory: true)
         #else
-        guard let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.com.luckyfish.LuckyClash"
-        ) else {
+        guard let container = try? PlatformEnvironment.sharedContainer() else {
             throw ClashLatencyFailure.storage
         }
         // The core binds `clash.sock` directly below this path. The App Group
@@ -338,7 +340,7 @@ nonisolated final class ClashLatencyTester: @unchecked Sendable {
         #endif
         // Keep it well under Darwin's 103-byte Unix socket limit.
         do {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try PlatformEnvironment.privateDirectory(root)
         } catch {
             throw ClashLatencyFailure.storage
         }

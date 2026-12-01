@@ -1,6 +1,9 @@
 import Foundation
 import NetworkExtension
 import Observation
+#if os(macOS)
+import Darwin
+#endif
 
 @Observable
 final class PrototypeVPN {
@@ -104,7 +107,10 @@ final class PrototypeVPN {
     private var diagnosticUnavailableRecorded = false
     @ObservationIgnored private var trafficTask: Task<Void, Never>?
 
-    init() {
+    @ObservationIgnored private let tunnel: any TunnelController
+
+    init(tunnel: (any TunnelController)? = nil) {
+        self.tunnel = tunnel ?? SystemTunnelController()
         let live = ClashLiveClient()
         self.live = live
         self.network = NetworkStore(live: live)
@@ -511,6 +517,9 @@ final class PrototypeVPN {
         latencyTestedAt.removeAll()
         committed = true
         for key in ProfileBackup.preferenceKeys {
+            #if os(macOS)
+            if key == TunnelNetworkOptions.onDemand || key == TunnelNetworkOptions.excludedSSIDs { continue }
+            #endif
             if let value = preferences[key] { UserDefaults.standard.set(value, forKey: key) }
             else { UserDefaults.standard.removeObject(forKey: key) }
         }
@@ -1534,6 +1543,7 @@ final class PrototypeVPN {
         diagnosticUnavailableRecorded = false
 
         do {
+            try await tunnel.prepare()
             let existing = try await loadManager()
             adopt(existing)
             guard !isActive else { return }
@@ -1576,9 +1586,9 @@ final class PrototypeVPN {
             connectionRequest = request
             requestingConnection = true
             connectionPreparation = nil
-            network.start()
+            if networkObservationEnabled { network.start() }
             do {
-                try session.startTunnel(options: nil)
+                try tunnel.start(session)
                 record("发起连接")
             } catch {
                 clearConnectionRequest()
@@ -1592,7 +1602,7 @@ final class PrototypeVPN {
                     self.clearConnectionRequest()
                     await self.updateStatus()
                     if self.status == .disconnected {
-                        self.operationMessage = "iOS 未启动连接，请检查系统 VPN 设置。"
+                        self.operationMessage = "系统未启动连接，请检查 VPN 设置。"
                         self.issue = .permission
                         self.network.stop()
                     }
@@ -1623,6 +1633,21 @@ final class PrototypeVPN {
         #endif
     }
 
+    func disconnectForTermination(timeout: Duration = .seconds(15)) async throws {
+        guard !busy, !switchingProfile else { throw ClashLiveFailure.unavailable }
+        try await suspendOnDemand()
+        if let current = try await loadManager() { adopt(current) }
+        if canStop { stopConnection() }
+        let deadline = ContinuousClock.now + timeout
+        while isActive {
+            guard ContinuousClock.now < deadline else {
+                throw ClashLiveFailure.rejected("等待 VPN 断开超时。")
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            await updateStatus()
+        }
+    }
+
     private func suspendOnDemand() async throws {
         guard let stored = try await loadManager(), stored.isOnDemandEnabled else { return }
         stored.isOnDemandEnabled = false
@@ -1630,6 +1655,9 @@ final class PrototypeVPN {
     }
 
     func applyOnDemandSettings() async throws {
+        #if os(macOS)
+        throw ClashLiveFailure.rejected("macOS 按需连接尚待单独验证。")
+        #else
         #if !targetEnvironment(simulator)
         guard !busy, !switchingProfile else { throw ClashLiveFailure.unavailable }
         busy = true
@@ -1653,6 +1681,7 @@ final class PrototypeVPN {
             )
             adopt(stored)
         }
+        #endif
         #endif
     }
 
@@ -1679,7 +1708,7 @@ final class PrototypeVPN {
         let request = UUID()
         stopRequest = request
         intentionalStop = true
-        connection.stopVPNTunnel()
+        tunnel.stop(connection)
         record("请求断开")
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
@@ -1703,6 +1732,9 @@ final class PrototypeVPN {
             intentionalStop = false
         }
         if current == .disconnected || current == .invalid {
+            #if os(macOS)
+            MacControlRelay.shared.closeClients()
+            #endif
             reloadedProfileID = nil
             if !liveGroups.isEmpty { liveGroups = [:] }
             liveGroupsProfileID = nil
@@ -1751,7 +1783,7 @@ final class PrototypeVPN {
         let request = TunnelMemoryMessage.Request(version: TunnelStatusMessage.version, id: UUID(), freeMemory: true)
         do {
             let data = try JSONEncoder().encode(request)
-            try session.sendProviderMessage(data) { [weak self] data in
+            try tunnel.send(data, through: session) { [weak self] data in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     guard let data, let reply = try? JSONDecoder().decode(TunnelMemoryMessage.Reply.self, from: data),
@@ -1772,7 +1804,7 @@ final class PrototypeVPN {
         do {
             let request = TunnelStatusMessage.Request(version: TunnelStatusMessage.version, id: id)
             let data = try JSONEncoder().encode(request)
-            try session.sendProviderMessage(data) { [weak self] response in
+            try tunnel.send(data, through: session) { [weak self] response in
                 Task { @MainActor [weak self] in
                     self?.finishStatusQuery(id: id, response: response)
                 }
@@ -1831,15 +1863,7 @@ final class PrototypeVPN {
     }
 
     private func loadManager() async throws -> NETunnelProviderManager? {
-        let providerID = try Self.providerIdentifier()
-        let matches = try await NETunnelProviderManager.loadAllFromPreferences().filter { manager in
-            guard let provider = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
-            return provider.providerBundleIdentifier == providerID
-                && provider.providerConfiguration?[PrototypeStore.configurationIdentifierKey] as? String
-                    == PrototypeStore.configurationIdentifier
-        }
-        guard matches.count <= 1 else { throw PrototypeError.duplicateConfiguration }
-        return matches.first
+        try await tunnel.load()
     }
 
     /// Returns whether the system configuration also points at the new revision.
@@ -1904,7 +1928,7 @@ final class PrototypeVPN {
               data.count <= TunnelReloadMessage.maximumBytes else { return nil }
         let (responses, continuation) = AsyncStream<Data?>.makeStream(bufferingPolicy: .bufferingOldest(1))
         do {
-            try session.sendProviderMessage(data) { response in
+            try tunnel.send(data, through: session) { response in
                 continuation.yield(response)
                 continuation.finish()
             }
@@ -1991,14 +2015,23 @@ final class PrototypeVPN {
             configuration[TunnelNetworkOptions.bypassPrivate] = defaults.bool(forKey: TunnelNetworkOptions.bypassPrivate)
             provider.includeAllNetworks = defaults.bool(forKey: TunnelNetworkOptions.includeAllNetworks)
             provider.excludeLocalNetworks = defaults.bool(forKey: TunnelNetworkOptions.bypassPrivate)
+            #if os(macOS)
+            configureOnDemand(manager, enabled: false)
+            #else
             configureOnDemand(manager, enabled: defaults.bool(forKey: TunnelNetworkOptions.onDemand))
+            #endif
         }
+        #if os(macOS)
+        let root = try PlatformEnvironment.sharedContainer()
+        try PlatformEnvironment.privateDirectory(root)
+        configuration["macOwnerUID"] = NSNumber(value: getuid())
+        configuration["macContainerPath"] = root.path
+        #endif
         provider.providerConfiguration = configuration
         manager.protocolConfiguration = provider
         manager.localizedDescription = "LuckyClash"
         manager.isEnabled = true
-        try await manager.saveToPreferences()
-        try await manager.loadFromPreferences()
+        try await tunnel.save(manager)
         return manager
     }
 
@@ -2053,6 +2086,9 @@ final class PrototypeVPN {
     private func adopt(_ manager: NETunnelProviderManager?) {
         self.manager = manager
         status = manager?.connection.status ?? .invalid
+        #if os(macOS)
+        if status == .invalid || status == .disconnected { MacControlRelay.shared.closeClients() }
+        #endif
         publishWidgetStatus()
         syncTrafficPolling()
         syncNetworkMonitoring()
@@ -2072,10 +2108,22 @@ final class PrototypeVPN {
     }
 
     /// Keeps the network page attached to the tunnel's core while it runs.
+    #if os(macOS)
+    @ObservationIgnored private var networkObservationEnabled = false
+    #else
+    @ObservationIgnored private var networkObservationEnabled = true
+    #endif
+
+    func setNetworkObservationEnabled(_ enabled: Bool) {
+        networkObservationEnabled = enabled
+        syncNetworkMonitoring()
+    }
+
     private func syncNetworkMonitoring() {
+        guard networkObservationEnabled else { network.stop(); return }
         switch status {
         case .connecting, .connected, .reasserting:
-            network.start()
+            if networkObservationEnabled { network.start() }
         case .disconnected, .invalid:
             network.stop()
         default:
@@ -2089,8 +2137,7 @@ final class PrototypeVPN {
     }
 
     private static func providerIdentifier() throws -> String {
-        guard let app = Bundle.main.bundleIdentifier else { throw PrototypeError.missingConfiguration }
-        return app + ".PacketTunnel"
+        PlatformEnvironment.providerIdentifier
     }
 
     private static func describeImport(_ error: Error) -> String {

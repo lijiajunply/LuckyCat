@@ -36,7 +36,7 @@ enum ClashGeodata {
         let url: String?
     }
 
-    private struct Plan: Decodable {
+    nonisolated private struct Plan: Decodable {
         let geodata: [Requirement]
     }
 
@@ -145,7 +145,7 @@ enum ClashGeodata {
         do {
             let data = try await fetch()
             try Task.checkCancellation()
-            try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try data.write(to: destination, options: PlatformEnvironment.protectedWriteOptions)
         } catch {
             try Task.checkCancellation()
             guard canUseExistingOnFailure, isUsable(destination) else { throw error }
@@ -239,7 +239,7 @@ enum ClashGeodata {
         guard let (kind, format) = resourceFormat(name) else { throw Failure.invalid(name) }
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("geo-validation-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
-        try data.write(to: temporary, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try data.write(to: temporary, options: PlatformEnvironment.protectedWriteOptions)
         var error: NSError?
         guard ClashValidateGeodataForIOS(kind, format, temporary.path, &error) else {
             throw Failure.invalid(name)
@@ -286,19 +286,11 @@ enum ClashGeodata {
     }
 
     nonisolated static func workingDirectory() throws -> URL {
-        #if targetEnvironment(simulator)
-        let root = URL.applicationSupportDirectory
-        #else
-        guard let root = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.com.luckyfish.LuckyClash"
-        ) else {
-            throw PrototypeError.sharedContainerUnavailable
-        }
-        #endif
+        let root = try PlatformEnvironment.sharedContainer()
         // Must match ClashEngine's working path: the core's Unix socket lives at
         // the container root, so no product subdirectory is used.
         let directory = root.appending(path: "working", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try PlatformEnvironment.privateDirectory(directory)
         return directory
     }
 }

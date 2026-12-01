@@ -1,0 +1,123 @@
+import AppKit
+import NetworkExtension
+import Observation
+
+@MainActor @Observable
+final class AppServices {
+    let systemExtension: MacSystemExtensionService
+    let vpn: PrototypeVPN
+    private var observers: [NSObjectProtocol] = []
+    private var started = false
+    private(set) var quitError: String?
+
+    init() {
+        let service = MacSystemExtensionService()
+        systemExtension = service
+        if PlatformEnvironment.isTesting {
+            vpn = PrototypeVPN(tunnel: PreviewTunnelController())
+        } else {
+            vpn = PrototypeVPN(tunnel: SystemTunnelController(preparation: { try await service.activate() }))
+        }
+    }
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        if PlatformEnvironment.isTesting { await vpn.refresh(); return }
+        observers.append(NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange,
+            object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.vpn.updateStatus() }
+            })
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.vpn.refresh()
+                    await self?.vpn.updateDueProfiles()
+                }
+            })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.vpn.refresh() }
+            })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in try? await self?.vpn.disconnectForTermination() }
+            })
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didMiniaturizeNotification,
+                     NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.updateWindowObservation(excluding: name == NSWindow.willCloseNotification ? event.object as? NSWindow : nil)
+                }
+            })
+        }
+        await vpn.refresh()
+        await vpn.updateDueProfiles()
+    }
+
+    func windowVisibility(_ visible: Bool) {
+        if visible { vpn.setNetworkObservationEnabled(true) }
+        else { updateWindowObservation() }
+    }
+
+    private func updateWindowObservation(excluding closing: NSWindow? = nil) {
+        let visible = NSApp.windows.contains {
+            $0 !== closing && $0.isVisible && !$0.isMiniaturized && $0.styleMask.contains(.titled)
+        }
+        vpn.setNetworkObservationEnabled(visible)
+    }
+
+    func prepareToQuit() async -> Bool {
+        do {
+            try await vpn.disconnectForTermination()
+            return true
+        } catch {
+            quitError = error.localizedDescription
+            return false
+        }
+    }
+}
+
+extension Notification.Name {
+    static let importLuckyClashFile = Notification.Name("LuckyClash.importFile")
+}
+
+@MainActor
+final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    var services: AppServices?
+    private var terminating = false
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminating, let services else { return .terminateCancel }
+        terminating = true
+        Task {
+            var mayQuit = await services.prepareToQuit()
+            if !mayQuit {
+                let alert = NSAlert()
+                alert.messageText = "VPN 尚未确认断开"
+                alert.informativeText = services.quitError ?? "请重试断开连接。"
+                alert.addButton(withTitle: "重试")
+                alert.addButton(withTitle: "取消退出")
+                alert.addButton(withTitle: "仍然退出")
+                switch alert.runModal() {
+                case .alertFirstButtonReturn: mayQuit = await services.prepareToQuit()
+                case .alertThirdButtonReturn: mayQuit = true
+                default: break
+                }
+            }
+            terminating = false
+            sender.reply(toApplicationShouldTerminate: mayQuit)
+        }
+        return .terminateLater
+    }
+}
+
+/// Used only in a Debug test process; never reads or writes system VPN preferences.
+@MainActor
+private final class PreviewTunnelController: TunnelController {
+    func prepare() async throws { throw MacSystemExtensionService.Failure(message: "测试环境不安装网络扩展。") }
+    func load() async throws -> NETunnelProviderManager? { nil }
+    func save(_ manager: NETunnelProviderManager) async throws { throw ClashLiveFailure.unavailable }
+    func start(_ session: NETunnelProviderSession) throws { throw ClashLiveFailure.unavailable }
+    func stop(_ connection: NEVPNConnection) {}
+}

@@ -19,8 +19,8 @@ struct ResourceManagementView: View {
                     Text("延迟测试链接")
                     TextField("默认测试链接", text: $latencyTestURL)
                         .font(.subheadline)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
+                        .platformKeyboardType(.URL)
+                        .platformAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel(Text("延迟测试链接"))
                 }
@@ -38,9 +38,9 @@ struct ResourceManagementView: View {
                     Text("每月").tag(30)
                 }
                 TextField("自定义 GeoIP HTTPS 地址", text: $geoIPSource)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformKeyboardType(.URL).platformAutocapitalization(.never).autocorrectionDisabled()
                 TextField("自定义 GeoSite HTTPS 地址", text: $geoSiteSource)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformKeyboardType(.URL).platformAutocapitalization(.never).autocorrectionDisabled()
                 ForEach(resources) { resource in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(resource.name)

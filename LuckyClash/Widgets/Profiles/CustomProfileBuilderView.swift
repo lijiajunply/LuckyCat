@@ -55,7 +55,7 @@ struct CustomProfileBuilderView: View {
                     Button("移除缺失的来源") { selectedProfiles.subtract(missingProfiles) }
                 }
                 TextField("手动节点分享链接，每行一个", text: $manualLinks, axis: .vertical)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .platformAutocapitalization(.never).autocorrectionDisabled()
                 Button("加载所选节点") { loadSources() }
                 Text("节点和 Provider 从所选配置生成快照。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -73,7 +73,7 @@ struct CustomProfileBuilderView: View {
                     }
                     if groupType != "select" {
                         TextField("测速地址", text: $testURL)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .platformAutocapitalization(.never).autocorrectionDisabled()
                     }
                     ForEach(inventory.proxyNames + groups.filter { $0.id != editingGroupID }.map(\.name) + ["DIRECT", "REJECT"], id: \.self) { member in
                         Toggle(member, isOn: membership(member, in: $selectedMembers))
@@ -95,6 +95,16 @@ struct CustomProfileBuilderView: View {
                                 }
                                 Spacer()
                                 Button("编辑") { editGroup(group) }.buttonStyle(.borderless)
+                                #if os(macOS)
+                                if let index = groups.firstIndex(where: { $0.id == group.id }) {
+                                    Button("上移", systemImage: "arrow.up") { groups.swapAt(index, index - 1) }
+                                        .labelStyle(.iconOnly).disabled(index == 0)
+                                    Button("删除", systemImage: "trash", role: .destructive) {
+                                        if editingGroupID == group.id { resetGroupEditor() }
+                                        groups.remove(at: index)
+                                    }.labelStyle(.iconOnly)
+                                }
+                                #endif
                             }
                         }
                         .onDelete { offsets in
@@ -122,6 +132,12 @@ struct CustomProfileBuilderView: View {
                                 Text(rule).font(.caption.monospaced())
                                 Spacer()
                                 Button("编辑") { editRule(index) }.buttonStyle(.borderless)
+                                #if os(macOS)
+                                Button("上移", systemImage: "arrow.up") { rules.swapAt(index, index - 1); resetRuleEditor() }
+                                    .labelStyle(.iconOnly).disabled(index == 0)
+                                Button("删除", systemImage: "trash", role: .destructive) { rules.remove(at: index); resetRuleEditor() }
+                                    .labelStyle(.iconOnly)
+                                #endif
                             }
                         }
                         .onDelete { rules.remove(atOffsets: $0); resetRuleEditor() }
@@ -133,7 +149,9 @@ struct CustomProfileBuilderView: View {
         }
         .navigationTitle("自定义配置")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { EditButton() }
+            #if !os(macOS)
+            ToolbarItem(placement: .platformTrailing) { EditButton() }
+            #endif
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") { save() }
                     .disabled(saving || vpn.busy || vpn.switchingProfile || groups.isEmpty || !sourcesAreCurrent || editingGroupID != nil || editingRuleIndex != nil || (profileID.map { !vpn.canUpdateProfile($0) } ?? false))

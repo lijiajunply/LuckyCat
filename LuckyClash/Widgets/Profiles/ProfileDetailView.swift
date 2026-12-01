@@ -4,6 +4,7 @@ struct ProfileDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let vpn: PrototypeVPN
     let profileID: UUID
+    var embedded = false
 
     @State private var draftName = ""
     @State private var draftURL = ""
@@ -22,7 +23,7 @@ struct ProfileDetailView: View {
                 if let profile {
                     Section("名称") {
                         TextField("配置名称", text: $draftName)
-                            .textInputAutocapitalization(.never)
+                            .platformAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("profile-detail-name")
                             .onSubmit { saveName(profile) }
@@ -86,9 +87,9 @@ struct ProfileDetailView: View {
                     if profile.sourceURL != nil {
                         Section("订阅") {
                             TextField("订阅 URL", text: $draftURL, axis: .vertical)
-                                .keyboardType(.URL)
+                                .platformKeyboardType(.URL)
                                 .textContentType(.URL)
-                                .textInputAutocapitalization(.never)
+                                .platformAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .lineLimit(2...5)
                                 .accessibilityIdentifier("profile-detail-url")
@@ -225,10 +226,12 @@ struct ProfileDetailView: View {
                 }
             }
             .navigationTitle("配置详情")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineTitle()
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                if !embedded {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
                 }
             }
             .task {
@@ -243,7 +246,7 @@ struct ProfileDetailView: View {
                     guard let profile else { return }
                     Task {
                         await vpn.remove(profile)
-                        if !vpn.library.profiles.contains(where: { $0.id == profile.id }) {
+                        if !embedded, !vpn.library.profiles.contains(where: { $0.id == profile.id }) {
                             dismiss()
                         }
                     }

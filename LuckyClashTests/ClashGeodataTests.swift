@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if os(macOS)
+@testable import LuckyClashMac
+#else
 @testable import LuckyClash
+#endif
 
 struct ClashGeodataTests {
     private enum TestFailure: Error { case download }

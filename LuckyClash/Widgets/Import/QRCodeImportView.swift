@@ -1,3 +1,4 @@
+#if !os(macOS)
 import AVFoundation
 import PhotosUI
 import SwiftUI
@@ -335,4 +336,6 @@ private final class QRScannerController: UIViewController, AVCaptureMetadataOutp
 #Preview("二维码导入") {
     QRCodeImportView { _ in }
 }
+#endif
+
 #endif

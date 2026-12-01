@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>LuckyClash</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.luckyfish.LuckyClashMac.import</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>clash</string>
+				<string>luckyclash</string>
+			</array>
+		</dict>
+	</array>
+	<key>LuckyClashAppGroup</key>
+	<string>$(DEVELOPMENT_TEAM).com.luckyfish.LuckyClashMac</string>
+	<key>LuckyClashMachService</key>
+	<string>$(DEVELOPMENT_TEAM).com.luckyfish.LuckyClashMac.control</string>
+	<key>LuckyClashTeamIdentifier</key>
+	<string>$(DEVELOPMENT_TEAM)</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>LuckyClash</string>
+	<key>NSSystemExtensionUsageDescription</key>
+	<string>LuckyClash 通过网络系统扩展建立 VPN 隧道。</string>
+	<key>PrototypeKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)com.luckyfish.LuckyClashMac.Credentials</string>
+</dict>
+</plist>

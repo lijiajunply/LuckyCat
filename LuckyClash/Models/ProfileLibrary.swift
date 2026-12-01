@@ -140,9 +140,8 @@ struct ProfileLibrary: Codable {
     }
 
     func save() throws {
-        try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(self).write(to: Self.file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try PlatformEnvironment.write(JSONEncoder().encode(self), to: Self.file)
     }
 
-    private static let file = URL.applicationSupportDirectory.appending(path: "Profiles.json")
+    private static let file = PlatformEnvironment.applicationSupportDirectory.appending(path: "Profiles.json")
 }

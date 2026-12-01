@@ -1,3 +1,4 @@
+#if !os(macOS)
 import AppIntents
 import Foundation
 
@@ -32,3 +33,5 @@ private enum ControlIntentError: LocalizedError {
     var errorDescription: String? { "请打开 LuckyClash 后重试。" }
     static func requireApp() throws { throw ControlIntentError.appRequired }
 }
+
+#endif

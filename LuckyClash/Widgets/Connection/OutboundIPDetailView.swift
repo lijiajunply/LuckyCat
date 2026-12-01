@@ -35,9 +35,9 @@ struct OutboundIPDetailView: View {
                 }
             }
             .navigationTitle("出站 IP")
-            .navigationBarTitleDisplayMode(.inline)
+            .platformInlineTitle()
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .platformTrailing) {
                     Button {
                         detection.refresh()
                     } label: {

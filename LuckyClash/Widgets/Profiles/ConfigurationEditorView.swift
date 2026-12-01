@@ -22,11 +22,11 @@ struct ConfigurationEditorView: View {
             }
             TextEditor(text: $text)
                 .font(.system(.body, design: .monospaced))
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .platformAutocapitalization(.never).autocorrectionDisabled()
                 .disabled(saving)
         }
         .navigationTitle("编辑配置")
-        .navigationBarTitleDisplayMode(.inline)
+        .platformInlineTitle()
         .toolbar {
             Button("保存") {
                 guard let profile = vpn.library.profiles.first(where: { $0.id == profileID }) else { return }

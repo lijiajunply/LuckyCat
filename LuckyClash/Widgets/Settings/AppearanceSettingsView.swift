@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 enum AppAppearance {
     static let modeKey = "appearanceMode"
@@ -16,7 +20,7 @@ enum AppAppearance {
 
     static func accent(_ hex: String) -> Color {
         guard hex.count == 6, let value = UInt32(hex, radix: 16) else {
-            return Color(uiColor: .systemBlue)
+            return Color.blue
         }
         return Color(
             red: Double((value >> 16) & 0xff) / 255,
@@ -26,12 +30,17 @@ enum AppAppearance {
     }
 
     static func hex(_ color: Color) -> String? {
+        #if os(macOS)
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        let red = rgb.redComponent, green = rgb.greenComponent, blue = rgb.blueComponent
+        #else
         let uiColor = UIColor(color)
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
         var alpha: CGFloat = 0
         guard uiColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
+        #endif
         return String(format: "%02X%02X%02X",
                       Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded()))
     }
