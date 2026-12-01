@@ -8,7 +8,7 @@ struct SettingsPage: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            PlatformGroupedContent {
                 Section("配置与资源") {
                     NavigationLink {
                         CustomProfileBuilderView(vpn: vpn)

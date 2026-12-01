@@ -54,7 +54,7 @@ struct AdvancedNetworkView: View {
                     .platformAutocapitalization(.never).autocorrectionDisabled()
                 if onDemand && TunnelNetworkOptions.hasInvalidTrustedSSIDs(excludedSSIDs) {
                     Text("每个 Wi-Fi 名称最多 32 字节。")
-                        .font(.footnote).foregroundStyle(.red)
+                        .font(.platformFootnote).foregroundStyle(.red)
                 }
                 Button("应用按需连接设置") {
                     applying = true
@@ -75,6 +75,7 @@ struct AdvancedNetworkView: View {
             #endif
             if let message { Text(message).foregroundStyle(.secondary) }
         }
+        .platformGroupedForm()
         .navigationTitle("高级网络")
     }
 }

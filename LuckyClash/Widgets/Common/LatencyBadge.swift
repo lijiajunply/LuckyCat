@@ -13,12 +13,12 @@ struct LatencyBadge: View {
                 .accessibilityLabel("正在测试延迟")
         case .value(let delay):
             Text("\(delay) ms")
-                .font(.caption.monospacedDigit())
+                .font(.platformCaption.monospacedDigit())
                 .foregroundStyle(color(for: delay))
                 .accessibilityLabel("延迟 \(delay) 毫秒")
         case .failed:
             Text("失败")
-                .font(.caption)
+                .font(.platformCaption)
                 .foregroundStyle(.red)
                 .accessibilityLabel("延迟测试失败")
         }

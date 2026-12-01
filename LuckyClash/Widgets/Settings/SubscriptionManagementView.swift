@@ -16,7 +16,7 @@ struct SubscriptionManagementView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(profile.name)
                             Text(profile.subscription?.lastUpdated.map { "更新于 \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "尚无更新时间")
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.platformFootnote).foregroundStyle(.secondary)
                         }
                     }
                     .foregroundStyle(.primary)

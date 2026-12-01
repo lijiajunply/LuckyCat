@@ -15,7 +15,7 @@ struct DiagnosticsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(record.event)
                             Text(record.timestamp.formatted(date: .abbreviated, time: .standard))
-                                .font(.caption)
+                                .font(.platformCaption)
                                 .foregroundStyle(.secondary)
                         }
                     }

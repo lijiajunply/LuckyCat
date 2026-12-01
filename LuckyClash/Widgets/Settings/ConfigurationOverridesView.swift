@@ -39,7 +39,7 @@ struct ConfigurationOverridesView: View {
                 TextField("前置规则，每行一条", text: rules("prependRules", \.prependRules), axis: .vertical)
                 TextField("追加规则，每行一条", text: rules("appendRules", \.appendRules), axis: .vertical)
                 Text("例如 DOMAIN-SUFFIX,example.com,DIRECT。规则按顺序匹配，MATCH 会结束匹配。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.platformFootnote).foregroundStyle(.secondary)
             }
             Section("内核功能") {
                 policy("流量嗅探", selection: $draft.sniffer)
@@ -55,6 +55,7 @@ struct ConfigurationOverridesView: View {
                 if let error { Text(error).foregroundStyle(.red) }
             }
         }
+        .platformGroupedForm()
         .navigationTitle(profileID == nil ? "全局覆写" : "配置覆写")
         .onAppear {
             draft = profileID == nil ? (vpn.library.overrides ?? .empty) : (profile?.overrides ?? .empty)
@@ -75,7 +76,7 @@ struct ConfigurationOverridesView: View {
         .sheet(isPresented: $showPreview) {
             NavigationStack {
                 ScrollView {
-                    Text(preview).font(.system(.footnote, design: .monospaced))
+                    Text(preview).font(.platformFootnote.monospaced())
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()

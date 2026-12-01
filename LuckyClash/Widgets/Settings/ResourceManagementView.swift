@@ -46,9 +46,9 @@ struct ResourceManagementView: View {
                         Text(resource.name)
                         if let size = resource.size, let modified = resource.modified {
                             Text("\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) · \(modified.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.platformFootnote).foregroundStyle(.secondary)
                         } else {
-                            Text("尚未下载").font(.footnote).foregroundStyle(.secondary)
+                            Text("尚未下载").font(.platformFootnote).foregroundStyle(.secondary)
                         }
                     }
                 }

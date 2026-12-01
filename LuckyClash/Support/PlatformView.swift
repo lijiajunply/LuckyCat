@@ -49,3 +49,72 @@ extension ToolbarItemPlacement {
         #endif
     }
 }
+
+// Shared screens use a more readable desktop scale while retaining iOS text styles.
+extension Font {
+    static var platformBody: Font {
+        #if os(macOS)
+        .system(size: 15)
+        #else
+        .body
+        #endif
+    }
+    static var platformCallout: Font {
+        #if os(macOS)
+        .system(size: 14)
+        #else
+        .callout
+        #endif
+    }
+    static var platformFootnote: Font {
+        #if os(macOS)
+        .system(size: 13)
+        #else
+        .footnote
+        #endif
+    }
+    static var platformCaption: Font {
+        #if os(macOS)
+        .system(size: 13)
+        #else
+        .caption
+        #endif
+    }
+    static var platformCaption2: Font {
+        #if os(macOS)
+        .system(size: 12)
+        #else
+        .caption2
+        #endif
+    }
+}
+
+/// macOS uses the same inset, grouped forms as System Settings.
+/// Keeping the content shared preserves the existing actions and iOS list behavior.
+struct PlatformGroupedContent<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        #if os(macOS)
+        Form(content: content)
+            .platformGroupedForm()
+        #else
+        List(content: content)
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder func platformGroupedForm() -> some View {
+        #if os(macOS)
+        self
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(nsColor: .windowBackgroundColor))
+        #else
+        self
+        #endif
+    }
+}

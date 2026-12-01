@@ -64,7 +64,7 @@ struct OutboundIPDetailView: View {
         Section {
             LabeledContent("IP 地址") {
                 Text(hideIP ? "••••••••" : report.ip)
-                    .font(.body.monospaced())
+                    .font(.platformBody.monospaced())
                     .textSelection(.enabled)
             }
             LabeledContent("等级") {

@@ -49,7 +49,7 @@ struct RulesInspectorView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(rule.summary).textSelection(.enabled)
                             if let hits = rule.extra?.hitCount {
-                                Text("命中 \(hits) 次").font(.caption).foregroundStyle(.secondary)
+                                Text("命中 \(hits) 次").font(.platformCaption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -73,7 +73,7 @@ struct RulesInspectorView: View {
             Button("上一页") { offset -= pageSize }.disabled(offset == 0)
             Spacer()
             Text(count == 0 ? "0 条" : "\(offset + 1)–\(min(count, offset + pageSize)) / \(count)")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.platformCaption).foregroundStyle(.secondary)
             Spacer()
             Button("下一页") { offset += pageSize }.disabled(offset + pageSize >= count)
         }

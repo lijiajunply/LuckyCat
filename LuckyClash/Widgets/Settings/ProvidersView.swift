@@ -65,7 +65,7 @@ struct ProvidersView: View {
                         }
                     }
                 }
-                .font(.caption)
+                .font(.platformCaption)
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 4)
             }

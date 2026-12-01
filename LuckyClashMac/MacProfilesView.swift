@@ -10,10 +10,12 @@ struct MacProfilesView: View {
         HSplitView {
             List(selection: $selection) {
                 ForEach(vpn.library.profiles) { profile in
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Label(profile.name, systemImage: vpn.library.selectedProfileID == profile.id ? "checkmark.circle.fill" : "doc.text")
-                        Text("\(profile.nodes.count) 个节点").font(.caption).foregroundStyle(.secondary)
+                            .font(.platformBody.weight(.medium))
+                        Text("\(profile.nodes.count) 个节点").font(.platformCaption).foregroundStyle(.secondary)
                     }
+                    .padding(.vertical, 8)
                     .tag(profile.id)
                     .contextMenu {
                         Button("设为活动配置") { vpn.select(profileID: profile.id) }
@@ -22,7 +24,9 @@ struct MacProfilesView: View {
                             .disabled(!vpn.canRemoveProfile(profile.id))
                     }
                 }
-            }.frame(minWidth: 220, idealWidth: 260, maxWidth: 340)
+            }
+            .listStyle(.inset)
+            .frame(minWidth: 240, idealWidth: 280, maxWidth: 360)
             if let selection, vpn.library.profiles.contains(where: { $0.id == selection }) {
                 ProfileDetailView(vpn: vpn, profileID: selection, embedded: true)
                     .id(selection)

@@ -58,6 +58,7 @@ struct AppearanceSettingsView: View {
                     Text("浅色").tag("light")
                     Text("深色").tag("dark")
                 }
+                .accessibilityIdentifier("appearance-mode")
                 ColorPicker("强调色", selection: Binding(
                     get: { AppAppearance.accent(accentHex) },
                     set: { if let hex = AppAppearance.hex($0) { accentHex = hex } }
@@ -66,6 +67,7 @@ struct AppearanceSettingsView: View {
                     .disabled(accentHex == AppAppearance.defaultAccent)
             }
         }
+        .platformGroupedForm()
         .navigationTitle("外观")
     }
 }

@@ -114,7 +114,7 @@ private struct ToastPresenter: ViewModifier {
                 visibleMessage = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
+                    .font(.platformCaption.weight(.semibold))
                     .frame(minWidth: 32, minHeight: 32)
                     .contentShape(Rectangle())
             }

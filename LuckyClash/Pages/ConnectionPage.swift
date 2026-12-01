@@ -26,7 +26,7 @@ struct ConnectionPage: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            PlatformGroupedContent {
                 Section {
                     if vpn.library.profiles.isEmpty {
                         Button("导入配置", systemImage: "document.badge.plus") {
@@ -82,7 +82,7 @@ struct ConnectionPage: View {
                         if vpn.issue == .permission {
                             if let message = vpn.message {
                                 Text(message)
-                                    .font(.footnote)
+                                    .font(.platformFootnote)
                                     .foregroundStyle(.secondary)
                             }
                             recovery(.permission)
@@ -182,13 +182,13 @@ struct ConnectionPage: View {
                     Text(profile.name)
                         .foregroundStyle(.primary)
                     Text(vpn.updatingProfileID == profile.id ? "正在更新…" : profileSubtitle(profile))
-                        .font(.caption)
+                        .font(.platformCaption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     if vpn.updatingProfileID != profile.id,
                        let updated = profile.subscription?.lastUpdated {
                         Text("已更新于 \(updated.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption)
+                            .font(.platformCaption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -199,7 +199,7 @@ struct ConnectionPage: View {
                 } else if let node = profile.selectedNode,
                    let delay = vpn.latencyValue(for: node.name, profileID: profile.id) {
                     Text("\(delay) ms")
-                        .font(.caption.monospacedDigit())
+                        .font(.platformCaption.monospacedDigit())
                         .foregroundStyle(delayColor(delay))
                 }
             }
@@ -374,7 +374,7 @@ struct ConnectionPage: View {
                         Text(currentStrategyText(profile))
                             .foregroundStyle(.primary)
                         Text(nodeSubtitle(profile))
-                            .font(.caption)
+                            .font(.platformCaption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -385,7 +385,7 @@ struct ConnectionPage: View {
                         )
                     }
                     Image(systemName: "chevron.right")
-                        .font(.caption)
+                        .font(.platformCaption)
                         .foregroundStyle(.tertiary)
                 }
                 .contentShape(Rectangle())
@@ -412,7 +412,7 @@ struct ConnectionPage: View {
                 Spacer()
                 Label("上传 \(rateText(vpn.network.uploadRate))", systemImage: "arrow.up")
             }
-            .font(.caption)
+            .font(.platformCaption)
             LabeledContent("会话接收", value: VPNStatusText.bytes(vpn.network.downloadTotal))
             LabeledContent("会话发送", value: VPNStatusText.bytes(vpn.network.uploadTotal))
             HStack {
@@ -475,7 +475,7 @@ struct ConnectionPage: View {
 
                 if let failure = detection.failure {
                     Text("上次检测失败：\(failure.localizedDescription)")
-                        .font(.caption)
+                        .font(.platformCaption)
                         .foregroundStyle(.orange)
                 }
             } else if let failure = detection.failure {
@@ -483,10 +483,10 @@ struct ConnectionPage: View {
                     Label("检测失败", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                     Text(failure.localizedDescription)
-                        .font(.caption)
+                        .font(.platformCaption)
                         .foregroundStyle(.secondary)
                     Button("重新检测") { detection.refresh() }
-                        .font(.callout)
+                        .font(.platformCallout)
                         .disabled(detection.isChecking || vpn.routeChangesInFlight > 0)
                 }
             } else {
@@ -509,11 +509,11 @@ struct ConnectionPage: View {
                         if let result = services.results[target] {
                             Text(serviceDescription(result))
                                 .foregroundStyle(.secondary)
-                                .font(.caption)
+                                .font(.platformCaption)
                         } else {
                             Text(services.isChecking ? "检测中…" : "未检测")
                                 .foregroundStyle(.secondary)
-                                .font(.caption)
+                                .font(.platformCaption)
                         }
                     }
                 }
@@ -527,7 +527,7 @@ struct ConnectionPage: View {
                             .controlSize(.mini)
                     }
                     Text(serviceSummaryText)
-                        .font(.caption)
+                        .font(.platformCaption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -564,34 +564,34 @@ struct ConnectionPage: View {
     private func detectionRow(_ report: OutboundIPReport) -> some View {
         HStack(spacing: 12) {
             Text(report.countryCode ?? "—")
-                .font(.caption2.weight(.bold))
+                .font(.platformCaption2.weight(.bold))
                 .foregroundStyle(.secondary)
                 .frame(width: 34, height: 26)
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
                 .accessibilityLabel(report.countryName.isEmpty ? "未知地区" : report.countryName)
             VStack(alignment: .leading, spacing: 3) {
                 Text(hideOutboundIP ? "••••••••" : report.ip)
-                    .font(.callout.monospaced())
+                    .font(.platformCallout.monospaced())
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .minimumScaleFactor(0.7)
                 Text(detectionSubtitle(report))
-                    .font(.caption)
+                    .font(.platformCaption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 3) {
                 Text("质量 \(report.quality.title)")
-                    .font(.caption.weight(.semibold))
+                    .font(.platformCaption.weight(.semibold))
                     .foregroundStyle(detectionColor(report.quality))
                 Text(report.kind.title)
-                    .font(.caption2)
+                    .font(.platformCaption2)
                     .foregroundStyle(.secondary)
             }
             Image(systemName: "chevron.right")
-                .font(.caption)
+                .font(.platformCaption)
                 .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())

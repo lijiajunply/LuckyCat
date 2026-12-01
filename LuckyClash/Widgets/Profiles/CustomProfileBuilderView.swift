@@ -51,17 +51,17 @@ struct CustomProfileBuilderView: View {
                 }
                 if !missingProfiles.isEmpty {
                     Text("部分来源配置已删除，请移除后重新加载。")
-                        .font(.footnote).foregroundStyle(.orange)
+                        .font(.platformFootnote).foregroundStyle(.orange)
                     Button("移除缺失的来源") { selectedProfiles.subtract(missingProfiles) }
                 }
                 TextField("手动节点分享链接，每行一个", text: $manualLinks, axis: .vertical)
                     .platformAutocapitalization(.never).autocorrectionDisabled()
                 Button("加载所选节点") { loadSources() }
                 Text("节点和 Provider 从所选配置生成快照。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.platformFootnote).foregroundStyle(.secondary)
                 if !sources.isEmpty && !sourcesAreCurrent {
                     Text("来源已更改，请重新加载节点后保存。")
-                        .font(.footnote).foregroundStyle(.orange)
+                        .font(.platformFootnote).foregroundStyle(.orange)
                 }
             }
             if !sources.isEmpty {
@@ -91,7 +91,7 @@ struct CustomProfileBuilderView: View {
                                 VStack(alignment: .leading) {
                                     Text(group.name)
                                     Text("\(group.type) · \((group.members + group.providers).joined(separator: "、"))")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.platformCaption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Button("编辑") { editGroup(group) }.buttonStyle(.borderless)
@@ -129,7 +129,7 @@ struct CustomProfileBuilderView: View {
                     Section("规则顺序") {
                         ForEach(Array(rules.enumerated()), id: \.offset) { index, rule in
                             HStack {
-                                Text(rule).font(.caption.monospaced())
+                                Text(rule).font(.platformCaption.monospaced())
                                 Spacer()
                                 Button("编辑") { editRule(index) }.buttonStyle(.borderless)
                                 #if os(macOS)

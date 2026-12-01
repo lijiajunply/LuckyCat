@@ -27,7 +27,7 @@ struct ConnectionDetailView: View {
                 }
                 if let vpn, let profile = vpn.library.selectedProfile, let rule = rulePrefix {
                     Section("添加规则") {
-                        Text(rule.target).font(.caption).foregroundStyle(.secondary)
+                        Text(rule.target).font(.platformCaption).foregroundStyle(.secondary)
                         Menu("添加到当前配置", systemImage: "plus.circle") {
                             Button("直连") { addRule(rule.prefix, policy: "DIRECT", profile: profile, vpn: vpn) }
                             Button("拒绝") { addRule(rule.prefix, policy: "REJECT", profile: profile, vpn: vpn) }
@@ -36,7 +36,7 @@ struct ConnectionDetailView: View {
                             }
                         }
                         .disabled(addingRule || !vpn.canUpdateProfile(profile.id))
-                        if let ruleMessage { Text(ruleMessage).font(.caption).foregroundStyle(.secondary) }
+                        if let ruleMessage { Text(ruleMessage).font(.platformCaption).foregroundStyle(.secondary) }
                     }
                 }
                 Section("传输") {

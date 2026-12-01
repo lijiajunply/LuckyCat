@@ -42,7 +42,7 @@ struct ProfileDetailView: View {
                                 .disabled(!vpn.canUpdateProfile(profile.id))
                                 if recipe.sourcesChanged(in: vpn.library.profiles) {
                                     Text("来源已更新或不可用，请重新生成配置。")
-                                        .font(.footnote).foregroundStyle(.orange)
+                                        .font(.platformFootnote).foregroundStyle(.orange)
                                 }
                                 Button {
                                     refreshingCustom = true
@@ -58,7 +58,7 @@ struct ProfileDetailView: View {
                                 }
                                 .disabled(refreshingCustom || !vpn.canUpdateProfile(profile.id))
                                 if let customRefreshError {
-                                    Text(customRefreshError).font(.footnote).foregroundStyle(.red)
+                                    Text(customRefreshError).font(.platformFootnote).foregroundStyle(.red)
                                 }
                             }
                             NavigationLink("查看和编辑 YAML") {
@@ -69,7 +69,7 @@ struct ProfileDetailView: View {
                                 ConfigurationOverridesView(vpn: vpn, profileID: profile.id)
                             }
                             Text("订阅更新会覆盖原文中的本地修改，覆写会保留。")
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.platformFootnote).foregroundStyle(.secondary)
                         }
                     }
 
@@ -99,10 +99,10 @@ struct ProfileDetailView: View {
                                 }
                             if showsURLError {
                                 Text("请检查订阅链接的地址，并使用 HTTPS。")
-                                    .font(.footnote).foregroundStyle(.red)
+                                    .font(.platformFootnote).foregroundStyle(.red)
                             } else {
                                 Text("修改链接后点击更新订阅；获取成功后保存新链接。")
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .font(.platformFootnote).foregroundStyle(.secondary)
                             }
                             if let subscription = profile.subscription {
                                 LabeledContent("流量", value: ImportSummary.flow(subscription))
@@ -135,7 +135,7 @@ struct ProfileDetailView: View {
                                     )
                                 }
                                 Text("到期后，下次在 VPN 已断开时打开 App 或回到前台会尝试更新。")
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .font(.platformFootnote).foregroundStyle(.secondary)
                             }
                             Button {
                                 guard let url = RemoteImport.url(from: draftURL) else {
@@ -225,6 +225,7 @@ struct ProfileDetailView: View {
                     )
                 }
             }
+            .platformGroupedForm()
             .navigationTitle("配置详情")
             .platformInlineTitle()
             .toolbar {

@@ -234,7 +234,7 @@ struct ProfilesView: View {
 
     private func groupTitle(_ group: ClashImportGroup, profile: Profile, chevron: String?) -> some View {
         HStack(spacing: 8) {
-            if let chevron { Image(systemName: chevron).font(.caption).foregroundStyle(.secondary) }
+            if let chevron { Image(systemName: chevron).font(.platformCaption).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.name).foregroundStyle(.primary)
                 let chain = vpn.strategyChain(from: group.name, profile: profile)
@@ -242,7 +242,7 @@ struct ProfilesView: View {
                     ? chain.dropFirst().joined(separator: " → ")
                     : (group.type == "load-balance" ? "按连接分配" : group.type)
                 Text("\(detail) · \(vpn.members(for: group, profileID: profile.id).count) 个成员")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.platformCaption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
         }

@@ -12,16 +12,16 @@ struct ConfigurationEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("配置可能包含节点密码。保存时检查语法和基本结构；内核在应用时验证完整配置。订阅更新会覆盖修改。")
-                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
+                .font(.platformFootnote).foregroundStyle(.secondary).padding(.horizontal)
             if vpn.library.profiles.first(where: { $0.id == profileID })?.customRecipe != nil {
                 Text("直接保存 YAML 会移除可视化编辑信息；如需保留，请使用自定义配置编辑器。")
-                    .font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+                    .font(.platformFootnote).foregroundStyle(.orange).padding(.horizontal)
             }
             if let error {
-                Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal)
+                Text(error).font(.platformFootnote).foregroundStyle(.red).padding(.horizontal)
             }
             TextEditor(text: $text)
-                .font(.system(.body, design: .monospaced))
+                .font(.platformBody.monospaced())
                 .platformAutocapitalization(.never).autocorrectionDisabled()
                 .disabled(saving)
         }

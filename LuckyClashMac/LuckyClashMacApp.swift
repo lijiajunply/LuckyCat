@@ -7,14 +7,13 @@ struct LuckyClashMacApp: App {
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var delegate
     @State private var services = AppServices()
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(AppAppearance.modeKey) private var appearance = "system"
     @AppStorage(AppAppearance.accentKey) private var accent = AppAppearance.defaultAccent
 
     var body: some Scene {
         Window("LuckyClash", id: "main") {
             MacContentView(services: services)
                 .frame(minWidth: 900, minHeight: 640)
-                .preferredColorScheme(AppAppearance.colorScheme(appearance))
+                .modifier(MacAppearance())
                 .tint(AppAppearance.accent(accent))
                 .task {
                     delegate.services = services
@@ -40,8 +39,11 @@ struct LuckyClashMacApp: App {
         }
         Settings {
             SettingsPage(vpn: services.vpn, onShowProfile: { _ in openMainWindow() })
+                .font(.platformBody)
+                .controlSize(.large)
+                .environment(\.defaultMinListRowHeight, 40)
                 .frame(width: 720, height: 650)
-                .preferredColorScheme(AppAppearance.colorScheme(appearance))
+                .modifier(MacAppearance())
                 .tint(AppAppearance.accent(accent))
         }
         MenuBarExtra("LuckyClash", systemImage: services.vpn.status == .connected ? "bolt.shield.fill" : "bolt.shield") {
@@ -69,5 +71,22 @@ struct LuckyClashMacApp: App {
             if UserDefaults.standard.integer(forKey: "tunnelDisclosureVersion") != 1 { openMainWindow() }
             else { Task { await services.vpn.connect() } }
         }
+    }
+}
+
+/// AppKit owns the Mac appearance, including the SwiftUI hosting windows.
+/// Avoid preferredColorScheme here: its window override can survive a return to nil.
+private struct MacAppearance: ViewModifier {
+    @AppStorage(AppAppearance.modeKey) private var mode = "system"
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: mode, initial: true) { _, mode in
+                switch mode {
+                case "light": NSApp.appearance = NSAppearance(named: .aqua)
+                case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+                default: NSApp.appearance = nil
+                }
+            }
     }
 }

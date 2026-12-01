@@ -24,6 +24,7 @@ struct SubscriptionRequestSettingsView: View {
                 Text("证书校验设置适用于订阅导入与更新。关闭校验后连接可能被第三方冒充。")
             }
         }
+        .platformGroupedForm()
         .navigationTitle("订阅请求")
     }
 }

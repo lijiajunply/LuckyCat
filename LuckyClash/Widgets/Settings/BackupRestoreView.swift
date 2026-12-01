@@ -68,6 +68,7 @@ struct BackupRestoreView: View {
             if restoring { ProgressView("正在处理…") }
             if let message { Text(message).foregroundStyle(.secondary) }
         }
+        .platformGroupedForm()
         .navigationTitle("备份与恢复")
         .fileExporter(isPresented: $exporting, document: document, contentType: .json,
                       defaultFilename: "LuckyClash-Backup") { result in

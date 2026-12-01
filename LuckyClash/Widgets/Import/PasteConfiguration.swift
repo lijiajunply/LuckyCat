@@ -19,7 +19,7 @@ struct PasteConfiguration: View {
                     Text("留空时使用默认名称。")
                 }
                 TextEditor(text: $text)
-                    .font(.body.monospaced())
+                    .font(.platformBody.monospaced())
                     .autocorrectionDisabled()
                     .platformAutocapitalization(.never)
                     .frame(minHeight: 200)

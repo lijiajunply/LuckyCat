@@ -48,7 +48,10 @@ struct MacNetworkView: View {
         VStack(spacing: 0) {
             Picker("显示", selection: $feed) {
                 ForEach(NetworkPage.Feed.allCases) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented).padding()
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 420)
+            .padding(20)
             if feed == .logs { logFilters }
             switch feed {
             case .connections: connectionsTable
@@ -60,10 +63,18 @@ struct MacNetworkView: View {
                 if let memory = store.memoryFootprint { Text("内存 \(bytes(Int64(clamping: memory)))") }
                 Spacer()
                 Button(paused ? "继续显示" : "暂停显示") { togglePause() }
-            }.padding(10)
+            }
+            .font(.platformCallout)
+            .monospacedDigit()
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
             Text("连接、请求与日志仅保存在内存中。导出内容可能包含访问目标，请谨慎分享。")
-                .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
+                .font(.platformCaption).foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
         }
+        .font(.platformBody)
+        .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle("网络")
         .searchable(text: $search, prompt: "搜索目标、节点、规则或日志")
         .toolbar {

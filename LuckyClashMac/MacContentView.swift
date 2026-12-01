@@ -31,18 +31,26 @@ struct MacContentView: View {
                 Label("网络", systemImage: "waveform.path.ecg").tag(Page.network).accessibilityIdentifier("mac-page-network")
                 Label("设置", systemImage: "gearshape").tag(Page.settings).accessibilityIdentifier("mac-page-settings")
             }
-            .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 240)
+            .listStyle(.sidebar)
+            .font(.platformBody)
+            .environment(\.defaultMinListRowHeight, 42)
+            .navigationTitle("LuckyClash")
+            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
         } detail: {
             VStack(spacing: 0) {
                 if services.systemExtension.state != .ready {
                     HStack {
                         Image(systemName: "network.badge.shield.half.filled")
-                        Text(services.systemExtension.state.message).font(.callout)
+                        Text(services.systemExtension.state.message).font(.platformCallout)
                         Spacer()
                         if services.systemExtension.state == .activating || services.systemExtension.state == .awaitingApproval {
                             Button("取消等待") { services.systemExtension.cancelWaiting() }
                         }
-                    }.padding(12).background(.quaternary)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+                    .background(.background)
+                    Divider()
                 }
                 switch page {
                 case .connection:
@@ -63,6 +71,10 @@ struct MacContentView: View {
                 }
             }
         }
+        .navigationSplitViewStyle(.balanced)
+        .font(.platformBody)
+        .controlSize(.large)
+        .environment(\.defaultMinListRowHeight, 40)
         .toast(vpn.toast, enabled: detailProfileID == nil && !showingInfo)
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.yaml, .json, .plainText]) { result in
             switch result {

@@ -16,7 +16,7 @@ struct ProfileNodeRow: View {
                     Text(node.name)
                         .foregroundStyle(.primary)
                     Text(node.type ?? "node")
-                        .font(.caption)
+                        .font(.platformCaption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
