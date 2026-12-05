@@ -5,7 +5,13 @@ import Foundation
 @available(iOS 18.0, *)
 struct SetVPNControlIntent: SetValueIntent {
     static let title: LocalizedStringResource = "设置 VPN 连接"
-    static let openAppWhenRun = true
+    static let openAppWhenRun = false
+
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
+
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
     @Parameter(title: "连接") var value: Bool
 
     init() {}
@@ -27,6 +33,13 @@ struct SetVPNControlIntent: SetValueIntent {
         return .result()
     }
 }
+
+#if LUCKYCLASH_APP
+// VPN operations use the app's controller and profile library. Run them in
+// the app process without bringing its interface to the foreground.
+@available(iOS 18.0, *)
+extension SetVPNControlIntent: ForegroundContinuableIntent {}
+#endif
 
 private enum ControlIntentError: LocalizedError {
     case appRequired

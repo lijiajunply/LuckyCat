@@ -21,6 +21,6 @@ struct VPNControlWidget: ControlWidget {
             }
         }
         .displayName("VPN 连接")
-        .description("打开 LuckyClash 并切换 VPN 连接。")
+        .description("直接开启或关闭 VPN，无需打开 LuckyClash。")
     }
 }

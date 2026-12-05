@@ -143,7 +143,7 @@ struct VPNStatusWidget: Widget {
             VPNStatusView(entry: entry)
         }
         .configurationDisplayName("VPN 连接状态")
-        .description("查看 LuckyClash 的 VPN 连接状态，轻点即可打开连接页。")
+        .description("查看 VPN 连接状态，点击电源按钮即可连接或断开。")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline])
     }
 }
