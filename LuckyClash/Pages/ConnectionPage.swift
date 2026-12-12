@@ -1,6 +1,5 @@
 import NetworkExtension
 import SwiftUI
-import Charts
 #if !os(macOS)
 import UIKit
 #endif
@@ -110,6 +109,12 @@ struct ConnectionPage: View {
 
                 if vpn.isActive, let profile = vpn.library.selectedProfile {
                     currentNodeSection(profile)
+                    Section {
+                        TrafficCardView(vpn: vpn)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
                 }
 
                 networkDetectionSection
@@ -373,10 +378,6 @@ struct ConnectionPage: View {
         return "\(reachable)/\(total) 可连接"
     }
 
-    private func rateText(_ value: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: max(0, value), countStyle: .binary) + "/s"
-    }
-
     @ViewBuilder private func currentNodeSection(_ profile: Profile) -> some View {
         Section {
             Picker("分流模式", selection: modeBinding) {
@@ -418,25 +419,6 @@ struct ConnectionPage: View {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 currentNodeLatencyAction(profile)
             }
-            if !vpn.network.rateHistory.isEmpty {
-                Chart(vpn.network.rateHistory) { sample in
-                    LineMark(x: .value("时间", sample.date), y: .value("下载", sample.download))
-                        .foregroundStyle(.blue)
-                    LineMark(x: .value("时间", sample.date), y: .value("上传", sample.upload))
-                        .foregroundStyle(.orange)
-                }
-                .chartXAxis(.hidden)
-                .frame(height: 100)
-                .accessibilityLabel("最近一分钟的下载与上传速率")
-            }
-            HStack {
-                Label("下载 \(rateText(vpn.network.downloadRate))", systemImage: "arrow.down")
-                Spacer()
-                Label("上传 \(rateText(vpn.network.uploadRate))", systemImage: "arrow.up")
-            }
-            .font(.platformCaption)
-            LabeledContent("会话接收", value: VPNStatusText.bytes(vpn.network.downloadTotal))
-            LabeledContent("会话发送", value: VPNStatusText.bytes(vpn.network.uploadTotal))
             HStack {
                 LabeledContent("内核内存", value: vpn.network.memoryFootprint.map { VPNStatusText.bytes($0) } ?? "暂不可用")
                 Button("释放", systemImage: "trash") { vpn.freeTunnelMemory() }

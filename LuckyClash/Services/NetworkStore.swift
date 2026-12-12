@@ -189,6 +189,12 @@ final class NetworkStore {
         logs.removeAll()
     }
 
+    func resetRateHistory() {
+        rateHistory = []
+        uploadRate = 0
+        downloadRate = 0
+    }
+
     func dismissError() {
         errorMessage = nil
     }
@@ -285,6 +291,13 @@ extension NetworkStore {
         self.uploadTotal = uploadTotal
         self.downloadRate = downloadRate
         self.uploadRate = uploadRate
+        let now = Date.now
+        rateHistory = (0..<60).map { index in
+            let pulse = index % 17 < 5 ? Double(index % 5 + 1) / 5 : 0.02
+            return RateSample(date: now.addingTimeInterval(Double(index - 59)),
+                              download: Int64(Double(max(0, downloadRate)) * pulse),
+                              upload: Int64(Double(max(0, uploadRate)) * pulse))
+        }
         lastUpdated = .now
     }
 }
