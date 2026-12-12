@@ -132,9 +132,22 @@ struct ConnectionPage: View {
             .navigationTitle("LuckyClash")
             #endif
             .toolbar {
+                #if os(macOS)
+                if #available(macOS 26, *) {
+                    ToolbarItem(placement: .platformTrailing) {
+                        addProfileMenu
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .platformTrailing) {
+                        addProfileMenu
+                    }
+                }
+                #else
                 ToolbarItem(placement: .platformTrailing) {
                     addProfileMenu
                 }
+                #endif
             }
             .alert("VPN 数据使用", isPresented: $showingDisclosure) {
                 Button("取消", role: .cancel) {}

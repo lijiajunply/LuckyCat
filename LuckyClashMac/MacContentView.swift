@@ -115,6 +115,12 @@ struct MacContentView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .toolbar {
+            if #available(macOS 26, *) {
+                DefaultToolbarItem(kind: .sidebarToggle, placement: .navigation)
+                    .sharedBackgroundVisibility(.hidden)
+            }
+        }
         .font(.platformBody)
         .controlSize(.regular)
         .environment(\.defaultMinListRowHeight, 36)

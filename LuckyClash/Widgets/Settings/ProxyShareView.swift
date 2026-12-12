@@ -73,7 +73,7 @@ struct ProxyShareView: View {
                                                password: requiresAuthentication ? password : "")
             password = ""
             await refresh()
-        } catch { message = error.localizedDescription }
+        } catch { message = ProxyShareFailure.startMessage(for: error, port: port) }
     }
 
     private func stop() async {

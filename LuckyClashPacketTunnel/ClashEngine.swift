@@ -81,6 +81,8 @@ final class ClashEngine: NSObject, @unchecked Sendable {
 
                 #if os(macOS)
                 let configurationText = try self.macRuntimeConfiguration(configurationText)
+                #else
+                let configurationText = try PacketTunnelConfigurationPolicy.prepare(configurationText)
                 #endif
                 let outcome = service.startClassified(configurationText)
                 let errorClass = outcome?.errorClass ?? "unknown"
@@ -124,6 +126,11 @@ final class ClashEngine: NSObject, @unchecked Sendable {
             #if os(macOS)
             guard let configuration = try? self.macRuntimeConfiguration(configuration) else {
                 finish(.rejected, "无法准备 macOS 运行配置，当前连接保留原配置。")
+                return
+            }
+            #else
+            guard let configuration = try? PacketTunnelConfigurationPolicy.prepare(configuration) else {
+                finish(.rejected, "无法准备隧道运行配置，当前连接保留原配置。")
                 return
             }
             #endif
