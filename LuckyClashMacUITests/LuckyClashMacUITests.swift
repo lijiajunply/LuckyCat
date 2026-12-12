@@ -2,6 +2,45 @@ import AppKit
 import XCTest
 
 final class LuckyClashMacUITests: XCTestCase {
+    @MainActor func testProfilesImportNodesAndManagement() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing"]
+        app.launchEnvironment["LUCKYCLASH_TESTING"] = "1"
+        app.launch()
+        app.descendants(matching: .any)["mac-page-profiles"].firstMatch.click()
+        XCTAssertTrue(app.staticTexts["选择配置"].waitForExistence(timeout: 5))
+        app.menuButtons["add-profile"].click()
+        app.menuItems["粘贴配置"].click()
+        let editor = app.textViews["配置内容"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click()
+        editor.typeText("{proxies: [{name: DesktopNode, type: ss, server: 192.0.2.1, port: 443, cipher: aes-128-gcm, password: test}], proxy-groups: [{name: DesktopGroup, type: select, proxies: [DesktopNode]}]}")
+        app.buttons["预览"].click()
+        let name = app.textFields["import-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText("DesktopProfile")
+        app.buttons["保存"].click()
+        XCTAssertTrue(app.buttons["latency-test-toolbar"].waitForExistence(timeout: 5))
+        app.buttons["strategy-group-DesktopGroup"].click()
+        XCTAssertTrue(app.buttons["node-DesktopProfile-DesktopNode"].waitForExistence(timeout: 5))
+        let tabs = app.radioGroups["mac-profiles-view"]
+        tabs.radioButtons["配置管理"].click()
+        XCTAssertTrue(app.buttons["mac-select-profile-DesktopProfile"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["mac-edit-profile-DesktopProfile"].exists)
+        let management = XCTAttachment(screenshot: app.windows["main"].screenshot())
+        management.name = "macOS-配置管理"
+        management.lifetime = .keepAlways
+        add(management)
+        app.buttons["mac-edit-profile-DesktopProfile"].click()
+        XCTAssertTrue(app.textFields["profile-detail-name"].waitForExistence(timeout: 5))
+        let screenshot = XCTAttachment(screenshot: app.windows["main"].screenshot())
+        screenshot.name = "macOS-配置详情"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     @MainActor func testAppearanceSwitching() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"]

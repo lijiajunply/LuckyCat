@@ -28,4 +28,22 @@ nonisolated struct ProxyShareStatus: Decodable, Sendable {
     let port: Int
     let protocols: [String]
     let authenticationRequired: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, port, protocols, authenticationRequired
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        if enabled {
+            port = try values.decode(Int.self, forKey: .port)
+            protocols = try values.decode([String].self, forKey: .protocols)
+            authenticationRequired = try values.decode(Bool.self, forKey: .authenticationRequired)
+        } else {
+            port = try values.decodeIfPresent(Int.self, forKey: .port) ?? 0
+            protocols = try values.decodeIfPresent([String].self, forKey: .protocols) ?? []
+            authenticationRequired = try values.decodeIfPresent(Bool.self, forKey: .authenticationRequired) ?? false
+        }
+    }
 }

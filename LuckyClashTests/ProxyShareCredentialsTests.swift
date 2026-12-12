@@ -7,6 +7,21 @@ import Testing
 #endif
 
 struct ProxyShareCredentialsTests {
+    @Test func decodesStoppedAndRunningShareStatuses() throws {
+        let decoder = JSONDecoder()
+        for json in [#"{"enabled":false}"#, #"{"enabled":false,"port":0,"protocols":null,"authenticationRequired":false}"#] {
+            let status = try decoder.decode(ProxyShareStatus.self, from: Data(json.utf8))
+            #expect(!status.enabled)
+            #expect(status.protocols.isEmpty)
+        }
+        let running = #"{"enabled":true,"port":7890,"protocols":["http","socks5"],"authenticationRequired":false}"#
+        let status = try decoder.decode(ProxyShareStatus.self, from: Data(running.utf8))
+        #expect(status.enabled && status.port == 7890 && status.protocols.count == 2)
+        #expect(throws: DecodingError.self) {
+            try decoder.decode(ProxyShareStatus.self, from: Data(#"{"enabled":true}"#.utf8))
+        }
+    }
+
     @Test func explainsUnavailablePortWithoutHidingOtherErrors() {
         let conflict = NSError(domain: "clash", code: 409, userInfo: [
             NSLocalizedDescriptionKey: "clash: Clash API PUT /clash/v1/proxy-share: HTTP 409: clash: proxy-share port 7890 is unavailable"

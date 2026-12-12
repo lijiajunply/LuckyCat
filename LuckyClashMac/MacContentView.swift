@@ -101,7 +101,12 @@ struct MacContentView: View {
                         onDelete: { pendingDeletion = $0 },
                         onShowProfiles: { page = .profiles })
                 case .profiles:
-                    MacProfilesView(vpn: vpn)
+                    MacProfilesView(vpn: vpn,
+                        onImportFile: { showingImporter = true },
+                        onPaste: { showingPaste = true },
+                        onImportURL: { vpn.discardImport(); showingURLImport = true },
+                        onShowConnection: { page = .connection },
+                        onShowInfo: { showingInfo = true })
                 case .network:
                     MacNetworkView(vpn: vpn)
                 case .settings:

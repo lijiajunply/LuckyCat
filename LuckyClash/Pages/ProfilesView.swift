@@ -32,6 +32,8 @@ struct ProfilesView: View {
                     if let profile {
                         if let groups = profile.clashGroups, !groups.isEmpty {
                             groupsSection(profile: profile, groups: groups)
+                        } else {
+                            nodesSection(profile)
                         }
                         if profile.sourceURL != nil {
                             subscriptionSection(profile)
@@ -208,6 +210,7 @@ struct ProfilesView: View {
                     groupTitle(group, profile: profile, chevron: expanded ? "chevron.down" : "chevron.right")
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("strategy-group-\(group.name)")
             } else {
                 groupTitle(group, profile: profile, chevron: nil)
             }
