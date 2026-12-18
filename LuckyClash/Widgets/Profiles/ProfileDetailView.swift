@@ -51,9 +51,11 @@ struct ProfileDetailView: View {
                             }
                             .disabled(!vpn.canUpdateProfile(profile.id))
                             if recipe.sourcesChanged(in: vpn.library.profiles) {
-                                Text("来源已更新或不可用，请重新生成配置。")
+                                Text("来源已变化或不可用，配置尚未同步，请检查来源后重新生成。")
                                     .font(.platformFootnote).foregroundStyle(.orange)
                             }
+                            Text("来源配置更新后会自动重新生成；生成失败时保留原配置。")
+                                .font(.platformFootnote).foregroundStyle(.secondary)
                             Button {
                                 refreshingCustom = true
                                 customRefreshError = nil
@@ -144,7 +146,7 @@ struct ProfileDetailView: View {
                                     value: next.formatted(date: .abbreviated, time: .shortened)
                                 )
                             }
-                            Text("到期后，下次在 VPN 已断开时打开 App 或回到前台会尝试更新。")
+                            Text("打开 App、回到前台及运行期间每 20 分钟检查到期订阅，iOS 仅在前台检查。连接时会尝试热重载，必要时自动重连。")
                                 .font(.platformFootnote).foregroundStyle(.secondary)
                         }
                         Button {

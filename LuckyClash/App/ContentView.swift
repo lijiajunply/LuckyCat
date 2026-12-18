@@ -127,12 +127,11 @@ struct ContentView: View {
         } message: { profile in
             Text("将从本机删除「\(profile.name)」及其节点凭据。")
         }
-        .onChange(of: scenePhase, initial: true) {
+        .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            Task {
-                await vpn.refresh()
-                await vpn.updateDueProfiles()
-            }
+            await vpn.refresh()
+            await vpn.updateDueProfiles()
+            await vpn.monitorSubscriptionUpdates()
         }
         .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) { _ in
             Task { await vpn.updateStatus() }

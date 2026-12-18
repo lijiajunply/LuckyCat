@@ -8,6 +8,7 @@ final class AppServices {
     let vpn: PrototypeVPN
     private var observers: [NSObjectProtocol] = []
     private var started = false
+    private var subscriptionUpdateTask: Task<Void, Never>?
     private(set) var quitError: String?
 
     init() {
@@ -53,7 +54,12 @@ final class AppServices {
         }
         await vpn.refresh()
         await vpn.updateDueProfiles()
+        subscriptionUpdateTask = Task { [vpn] in
+            await vpn.monitorSubscriptionUpdates()
+        }
     }
+
+    isolated deinit { subscriptionUpdateTask?.cancel() }
 
     func windowVisibility(_ visible: Bool) {
         if visible { vpn.setNetworkObservationEnabled(true) }

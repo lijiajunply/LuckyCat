@@ -106,7 +106,9 @@ xcodebuild test -scheme LuckyClash -destination 'platform=iOS Simulator,name=iPh
 
 配置页的「从 URL 导入」按 FlClash 的订阅模型工作：只接受 HTTPS（未写 scheme 时自动补 `https://`），单次下载上限 8 MB，下载过程中一旦超过上限立即取消。也支持 `clash://install-config?url=...` 与 `luckyclash://install-config?url=...` 深链。支持完整 Clash YAML、base64 订阅（分享链接列表）以及单个或多个分享链接。YAML 与分享链接的识别、协议解析由固定版本的 Clash 内核完成；分享链接会转换为带 `proxies` 的配置，并生成 `LuckyClash` 选择组与 `MATCH,LuckyClash` 规则。
 
-订阅响应头会被解析并只保存在本机：`subscription-userinfo`（上传/下载/总量/到期）、`profile-update-interval`（小时）、`profile-title` 与 `content-disposition`（名称建议）、`profile-web-page-url`。配置页显示流量与到期时间，提供「自动更新」开关和「全部更新」。自动更新只在 App 打开或手动触发时运行，间隔取响应头，缺省 24 小时。链接与配置内容不写入诊断。
+订阅响应头会被解析并只保存在本机：`subscription-userinfo`（上传/下载/总量/到期）、`profile-update-interval`（小时）、`profile-title` 与 `content-disposition`（名称建议）、`profile-web-page-url`。配置页显示流量与到期时间，提供「自动更新」开关和「全部更新」。自动更新在启动、回到前台及运行期间每 20 分钟检查到期订阅；iOS 离开前台会停止轮询，macOS 常驻时继续检查。更新间隔优先使用用户设置，其次响应头，缺省 24 小时。手动全部更新不受自动更新开关或到期时间限制。链接与配置内容不写入诊断。
+
+来源配置成功更新或保存后，引用它的自定义配置会按依赖顺序自动重新生成，多级引用中的每个配置在一次联动中只生成一次。循环引用、来源缺失或节点成员失效会提示错误；生成失败保留原配置，并跳过依赖该失败配置的下游。直接编辑 YAML 后会清除该配置的生成配方，它不再跟随原来源自动生成。运行中的配置更新优先热重载，内核要求重启时自动重连。
 
 完整配置与转换后的配置写入 App Group 的 `ClashConfigs/<revision>.yaml`（文件保护）；旧版 WireGuard 配置仍写入 `TunnelSnapshots` 和共享钥匙串。更新时先保存新修订、原子写入 `ProfileLibrary`，再按名称保留节点选择并清理旧修订；失败保留原配置。若系统 VPN 配置正引用被更新的配置，App 会先改写其修订号。
 

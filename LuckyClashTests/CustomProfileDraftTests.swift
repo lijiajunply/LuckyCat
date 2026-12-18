@@ -7,6 +7,49 @@ import Testing
 #endif
 
 struct CustomProfileDraftTests {
+    @Test func refreshesDiamondDependenciesOnceInSourceOrder() throws {
+        let source = dependencyProfile("Source")
+        let left = dependencyProfile("Left", sources: [source.id])
+        let right = dependencyProfile("Right", sources: [source.id])
+        let leaf = dependencyProfile("Leaf", sources: [left.id, right.id])
+        let unrelated = dependencyProfile("Unrelated")
+        let order = try CustomProfileRecipe.refreshOrder(
+            after: source.id, in: [leaf, right, unrelated, left, source]
+        )
+        #expect(order.count == 3)
+        #expect(Set(order.prefix(2)) == [left.id, right.id])
+        #expect(order.last == leaf.id)
+    }
+
+    @Test func rejectsSourceDependencyCyclesBeforeRebuilding() {
+        var first = dependencyProfile("First")
+        let second = dependencyProfile("Second", sources: [first.id])
+        first.customRecipe = CustomProfileRecipe(sourceProfileIDs: [second.id], manualLinks: "", groups: [], rules: [])
+        #expect(throws: (any Error).self) {
+            try CustomProfileRecipe.refreshOrder(after: first.id, in: [first, second])
+        }
+        #expect(throws: (any Error).self) {
+            try CustomProfileRecipe.refreshOrder(after: first.id, in: [second, first])
+        }
+    }
+
+    @Test func rawYamlWithoutRecipeDoesNotJoinDependencyUpdates() throws {
+        let source = dependencyProfile("Source")
+        var edited = dependencyProfile("Edited", sources: [source.id])
+        edited.customRecipe = nil
+        let downstream = dependencyProfile("Downstream", sources: [edited.id])
+        #expect(try CustomProfileRecipe.refreshOrder(after: source.id, in: [source, edited, downstream]).isEmpty)
+    }
+
+    private func dependencyProfile(_ name: String, sources: [UUID]? = nil) -> Profile {
+        var profile = Profile(id: UUID(), name: name, nodes: [], selectedNodeID: UUID(),
+                              engine: .clash, clashRevision: UUID())
+        if let sources {
+            profile.customRecipe = CustomProfileRecipe(sourceProfileIDs: sources, manualLinks: "", groups: [], rules: [])
+        }
+        return profile
+    }
+
     @Test func resolvesCurrentSourceAndDetectsStaleOrMissingRevisions() throws {
         let id = UUID(), oldRevision = UUID(), newRevision = UUID()
         let source = Profile(id: id, name: "Source", nodes: [], selectedNodeID: UUID(),

@@ -37,7 +37,7 @@ struct SubscriptionManagementView: View {
                 }
                 .disabled(subscriptions.isEmpty || vpn.busy || vpn.switchingProfile)
             } footer: {
-                Text("打开 App 或回到前台时，会尝试更新已到期且开启自动更新的订阅。更新前请断开 VPN。")
+                Text("打开 App、回到前台及运行期间每 20 分钟，会检查已到期且开启自动更新的订阅。iOS 仅在前台运行时检查。连接时会尝试热重载，必要时自动重连。引用订阅的自定义配置会联动更新。")
             }
         }
         .navigationTitle("订阅管理")

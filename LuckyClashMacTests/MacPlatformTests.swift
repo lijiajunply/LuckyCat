@@ -4,7 +4,57 @@ import NetworkExtension
 import Testing
 @testable import LuckyClashMac
 
+@Suite(.serialized)
 struct MacPlatformTests {
+    @Test @MainActor func sourceEditsRebuildDependentsAndKeepThemWhenGenerationFails() async throws {
+        #expect(PlatformEnvironment.isTesting)
+        let controller = FakeTunnelController()
+        let vpn = PrototypeVPN(tunnel: controller)
+        await vpn.refresh()
+        let originalLibrary = vpn.library
+        defer {
+            for profile in vpn.library.profiles where !originalLibrary.profiles.contains(where: { $0.id == profile.id }) {
+                if let revision = profile.clashRevision { ClashTunnelStore.remove(revision: revision) }
+                if let revision = profile.effectiveRevision { ClashTunnelStore.remove(revision: revision) }
+            }
+            try? originalLibrary.save()
+        }
+        let yaml = """
+        proxies:
+          - {name: Node, type: socks5, server: 192.0.2.1, port: 1080}
+        proxy-groups:
+          - {name: Proxy, type: select, proxies: [Node]}
+        rules: [MATCH,Proxy]
+        """
+        vpn.stage(Data(yaml.utf8))
+        #expect(vpn.saveImport(named: "Source", selectedNode: ""))
+        let source = try #require(vpn.library.selectedProfile)
+        let recipe = CustomProfileRecipe(
+            sourceProfileIDs: [source.id], manualLinks: "",
+            groups: [.init(name: "Proxy", type: "select", members: ["Node"], providers: [], testURL: "")],
+            rules: ["MATCH,Proxy"], sourceRevisions: [source.id: try #require(source.clashRevision)]
+        )
+        vpn.stage(Data(yaml.utf8))
+        #expect(vpn.saveImport(named: "Dependent", selectedNode: "", customRecipe: recipe))
+        let dependent = try #require(vpn.library.selectedProfile)
+
+        #expect(await vpn.saveConfiguration(yaml.replacingOccurrences(of: "192.0.2.1", with: "192.0.2.2"), for: source))
+        let refreshed = try #require(vpn.library.profiles.first { $0.id == dependent.id })
+        #expect(refreshed.clashRevision != dependent.clashRevision)
+        #expect(try vpn.configurationText(for: refreshed).contains("192.0.2.2"))
+        #expect(refreshed.customRecipe?.sourcesChanged(in: vpn.library.profiles) == false)
+
+        let latestSource = try #require(vpn.library.profiles.first { $0.id == source.id })
+        #expect(await vpn.saveConfiguration(yaml.replacingOccurrences(of: "Node", with: "Renamed"), for: latestSource))
+        let unchanged = try #require(vpn.library.profiles.first { $0.id == dependent.id })
+        #expect(unchanged.clashRevision == refreshed.clashRevision)
+        #expect(try vpn.configurationText(for: unchanged).contains("192.0.2.2"))
+        #expect(unchanged.customRecipe?.sourcesChanged(in: vpn.library.profiles) == true)
+        #expect(vpn.message?.contains("未能联动更新") == true)
+        #expect(vpn.issue == nil)
+        #expect(controller.startCount == 0)
+    }
+
     @Test func privateAtomicWriteAndSymlinkRejection() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

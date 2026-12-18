@@ -615,13 +615,15 @@ final class PrototypeVPN {
     }
 
     func saveConfiguration(_ text: String, for profile: Profile,
-                           customRecipe: CustomProfileRecipe? = nil, name: String? = nil) async -> Bool {
+                           customRecipe: CustomProfileRecipe? = nil, name: String? = nil,
+                           refreshDependents: Bool = true, showSuccess: Bool = true) async -> Bool {
         guard libraryLoaded, canUpdateProfile(profile.id),
               let index = library.profiles.firstIndex(where: { $0.id == profile.id }) else { return false }
         do {
             let document = try ClashImport.parse(Data(text.utf8))
             await updateClash(profile, index: index, sourceURL: profile.sourceURL, replacement: document,
-                              customRecipe: customRecipe, replacementName: name)
+                              showSuccess: showSuccess, customRecipe: customRecipe, replacementName: name,
+                              refreshDependents: refreshDependents)
             return issue == nil
         } catch {
             operationMessage = Self.describeImport(error)
@@ -632,7 +634,7 @@ final class PrototypeVPN {
 
     /// Rebuild a custom profile from the latest saved source revisions. The
     /// existing profile remains intact if sources or the generated YAML fail.
-    func refreshCustomProfile(_ profileID: UUID) async throws {
+    func refreshCustomProfile(_ profileID: UUID, refreshDependents: Bool = true) async throws {
         guard canUpdateProfile(profileID),
               let profile = library.profiles.first(where: { $0.id == profileID }),
               var recipe = profile.customRecipe else {
@@ -642,12 +644,61 @@ final class PrototypeVPN {
                                                              excluding: profileID, load: configurationText)
         let yaml = try CustomProfileDraft.build(inventory: resolved.inventory, groups: recipe.groups, rules: recipe.rules)
         recipe.sourceRevisions = resolved.revisions
-        guard await saveConfiguration(yaml, for: profile, customRecipe: recipe) else {
+        guard await saveConfiguration(yaml, for: profile, customRecipe: recipe,
+                                      refreshDependents: refreshDependents, showSuccess: refreshDependents) else {
             throw ClashLiveFailure.rejected(message ?? "无法保存自定义配置。")
         }
     }
 
     private func updateClash(
+        _ profile: Profile, index: Int, sourceURL: URL?,
+        replacement: ImportedConfiguration? = nil, showSuccess: Bool = true,
+        customRecipe: CustomProfileRecipe? = nil, replacementName: String? = nil,
+        refreshDependents: Bool = true
+    ) async {
+        await installClash(profile, index: index, sourceURL: sourceURL, replacement: replacement,
+                           showSuccess: showSuccess, customRecipe: customRecipe, replacementName: replacementName)
+        if refreshDependents, issue == nil,
+           library.profiles.first(where: { $0.id == profile.id })?.clashRevision != profile.clashRevision {
+            await refreshDependentCustomProfiles(after: profile.id)
+        }
+    }
+
+    private func refreshDependentCustomProfiles(after sourceID: UUID) async {
+        let sourceMessage = operationMessage
+        var failures: [String] = []
+        var failed: Set<UUID> = []
+        do {
+            let order = try CustomProfileRecipe.refreshOrder(after: sourceID, in: library.profiles)
+            for id in order {
+                guard let profile = library.profiles.first(where: { $0.id == id }),
+                      let recipe = profile.customRecipe else { continue }
+                do {
+                    guard failed.isDisjoint(with: recipe.sourceProfileIDs) else {
+                        throw CustomProfileDraft.Failure.invalid("上游自定义配置未能更新，请修复来源后重新生成。")
+                    }
+                    guard canUpdateProfile(id) else {
+                        throw CustomProfileDraft.Failure.invalid("配置正忙，请稍后从来源重新生成。")
+                    }
+                    try await refreshCustomProfile(id, refreshDependents: false)
+                } catch {
+                    failed.insert(id)
+                    failures.append("「\(profile.name)」：\(error.localizedDescription)")
+                }
+            }
+        } catch {
+            failures.append(error.localizedDescription)
+        }
+        // A dependent failure is a warning: the source was saved successfully.
+        issue = nil
+        operationMessage = sourceMessage
+        if !failures.isEmpty {
+            message = ([sourceMessage].compactMap { $0 } + ["来源已保存，部分自定义配置未能联动更新："] + failures)
+                .joined(separator: "\n")
+        }
+    }
+
+    private func installClash(
         _ profile: Profile, index: Int, sourceURL: URL?,
         replacement: ImportedConfiguration? = nil, showSuccess: Bool = true,
         customRecipe: CustomProfileRecipe? = nil, replacementName: String? = nil
@@ -1479,10 +1530,20 @@ final class PrototypeVPN {
         guard libraryLoaded, !busy, !switchingProfile else { return }
         let now = Date()
         for id in library.profiles.map(\.id) {
+            guard !Task.isCancelled else { return }
             guard canUpdateProfile(id) else { continue }
             guard let profile = library.profiles.first(where: { $0.id == id }),
                   profile.isAutoUpdateDue(at: now) else { continue }
             await update(profile, showSuccess: false)
+        }
+    }
+
+    /// Owned by the UI lifecycle; iOS suspends this loop outside the foreground.
+    func monitorSubscriptionUpdates() async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(20 * 60)) }
+            catch { return }
+            await updateDueProfiles()
         }
     }
 

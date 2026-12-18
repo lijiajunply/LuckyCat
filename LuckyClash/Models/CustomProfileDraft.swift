@@ -2,7 +2,7 @@ import Clash
 import Foundation
 
 /// The editable inputs used to generate a custom profile. The generated YAML
-/// remains a snapshot until the user reloads the selected sources and saves.
+/// is rebuilt when a source configuration is updated.
 struct CustomProfileRecipe: Codable {
     var sourceProfileIDs: [UUID]
     var manualLinks: String
@@ -10,6 +10,39 @@ struct CustomProfileRecipe: Codable {
     var rules: [String]
     // Optional for profiles created before source revision tracking.
     var sourceRevisions: [UUID: UUID]? = nil
+
+    /// Rebuild shared dependencies once, before their consumers. Include the
+    /// changed source in cycle detection so an invalid recipe cannot recurse.
+    static func refreshOrder(after sourceID: UUID, in profiles: [Profile]) throws -> [UUID] {
+        var affected: Set<UUID> = [sourceID]
+        var changed = true
+        while changed {
+            changed = false
+            for profile in profiles where !affected.contains(profile.id) {
+                if let recipe = profile.customRecipe,
+                   !affected.isDisjoint(with: recipe.sourceProfileIDs) {
+                    affected.insert(profile.id)
+                    changed = true
+                }
+            }
+        }
+        var pending = profiles.filter { affected.contains($0.id) }
+        var completed: Set<UUID> = []
+        var order: [UUID] = []
+        while !pending.isEmpty {
+            guard let index = pending.firstIndex(where: { profile in
+                (profile.customRecipe?.sourceProfileIDs ?? []).allSatisfy {
+                    !affected.contains($0) || completed.contains($0)
+                }
+            }) else {
+                throw CustomProfileDraft.Failure.invalid("自定义配置的来源存在循环引用，请编辑来源后重试。")
+            }
+            let profile = pending.remove(at: index)
+            completed.insert(profile.id)
+            if profile.id != sourceID { order.append(profile.id) }
+        }
+        return order
+    }
 
     func sourcesChanged(in profiles: [Profile]) -> Bool {
         guard let sourceRevisions, sourceRevisions.count == sourceProfileIDs.count else { return !sourceProfileIDs.isEmpty }
