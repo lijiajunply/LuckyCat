@@ -42,7 +42,7 @@ struct ConfigurationEditorView: View {
         .task {
             do {
                 guard let profile = vpn.library.profiles.first(where: { $0.id == profileID }) else { return }
-                text = try vpn.configurationText(for: profile)
+                text = try await vpn.configurationText(for: profile)
                 original = text
             } catch { self.error = error.localizedDescription }
         }

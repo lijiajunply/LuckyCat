@@ -171,18 +171,26 @@ struct CustomProfileBuilderView: View {
             guard missingProfiles.isEmpty else {
                 throw CustomProfileDraft.Failure.invalid("部分来源配置已删除，请移除后重新加载。")
             }
-            let recipe = CustomProfileRecipe(sourceProfileIDs: selectedProfiles.sorted { $0.uuidString < $1.uuidString },
-                                             manualLinks: manualLinks, groups: groups, rules: rules)
-            let resolved = try CustomProfileDraft.resolveSources(recipe: recipe, profiles: vpn.library.profiles,
-                                                                 excluding: profileID, load: vpn.configurationText)
-            inventory = resolved.inventory
-            sources = resolved.sources
-            loadedProfiles = selectedProfiles
-            loadedRevisions = resolved.revisions
-            loadedManualLinks = manualLinks
-            resetGroupEditor()
-            resetRuleEditor()
-            error = nil
+            let profiles = selectedProfiles, links = manualLinks
+            let recipe = CustomProfileRecipe(sourceProfileIDs: profiles.sorted { $0.uuidString < $1.uuidString },
+                                             manualLinks: links, groups: groups, rules: rules)
+            let references = try CustomProfileDraft.references(recipe: recipe, profiles: vpn.library.profiles,
+                                                               excluding: profileID)
+            saving = true
+            Task {
+                defer { saving = false }
+                do {
+                    let resolved = try await CustomProfileDraft.resolveInBackground(references, manualLinks: links)
+                    inventory = resolved.inventory
+                    sources = resolved.sources
+                    loadedProfiles = profiles
+                    loadedRevisions = resolved.revisions
+                    loadedManualLinks = links
+                    resetGroupEditor()
+                    resetRuleEditor()
+                    error = nil
+                } catch { self.error = error.localizedDescription }
+            }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -255,36 +263,44 @@ struct CustomProfileBuilderView: View {
     }
 
     private func save() {
-        do {
-            guard sourcesAreCurrent else { throw CustomProfileDraft.Failure.invalid("来源已更改，请重新加载节点。") }
-            let yaml = try CustomProfileDraft.build(inventory: inventory, groups: groups, rules: rules)
-            let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let savedName = resolvedName.isEmpty ? "自定义配置" : String(resolvedName.prefix(80))
-            let recipe = CustomProfileRecipe(sourceProfileIDs: selectedProfiles.sorted { $0.uuidString < $1.uuidString },
-                                             manualLinks: manualLinks, groups: groups, rules: rules,
-                                             sourceRevisions: loadedRevisions)
-            if let profileID {
-                guard let profile = vpn.library.profiles.first(where: { $0.id == profileID }) else {
-                    throw CustomProfileDraft.Failure.invalid("配置已删除。")
-                }
-                saving = true
-                Task {
-                    if await vpn.saveConfiguration(yaml, for: profile, customRecipe: recipe, name: savedName) {
-                        dismiss()
-                    } else {
-                        error = vpn.message ?? "无法保存配置。"
+        guard !saving else { return }
+        guard sourcesAreCurrent else {
+            error = "来源已更改，请重新加载节点。"
+            return
+        }
+        let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedName = resolvedName.isEmpty ? "自定义配置" : String(resolvedName.prefix(80))
+        let recipe = CustomProfileRecipe(sourceProfileIDs: selectedProfiles.sorted { $0.uuidString < $1.uuidString },
+                                         manualLinks: manualLinks, groups: groups, rules: rules,
+                                         sourceRevisions: loadedRevisions)
+        let inventory = inventory
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                let yaml = try await CustomProfileDraft.buildInBackground(
+                    inventory: inventory, groups: recipe.groups, rules: recipe.rules
+                )
+                if let profileID {
+                    guard let profile = vpn.library.profiles.first(where: { $0.id == profileID }) else {
+                        throw CustomProfileDraft.Failure.invalid("配置已删除。")
                     }
-                    saving = false
-                }
-            } else {
-                vpn.stage(Data(yaml.utf8))
-                guard vpn.hasStagedImport else { throw CustomProfileDraft.Failure.invalid(vpn.importError ?? "无法读取生成的配置。") }
-                guard vpn.saveImport(named: savedName, selectedNode: vpn.imported.first?.id ?? "", customRecipe: recipe) else {
-                    throw CustomProfileDraft.Failure.invalid(vpn.importError ?? "无法保存配置。")
+                    guard await vpn.saveConfiguration(yaml, for: profile, customRecipe: recipe, name: savedName) else {
+                        throw CustomProfileDraft.Failure.invalid(vpn.message ?? "无法保存配置。")
+                    }
+                } else {
+                    await vpn.stage(Data(yaml.utf8))
+                    guard vpn.hasStagedImport else {
+                        throw CustomProfileDraft.Failure.invalid(vpn.importError ?? "无法读取生成的配置。")
+                    }
+                    guard await vpn.saveImport(named: savedName, selectedNode: vpn.imported.first?.id ?? "",
+                                               customRecipe: recipe) else {
+                        throw CustomProfileDraft.Failure.invalid(vpn.importError ?? "无法保存配置。")
+                    }
                 }
                 dismiss()
-            }
-        } catch { self.error = error.localizedDescription }
+            } catch { self.error = error.localizedDescription }
+        }
     }
 
     private func restoreRecipe() {

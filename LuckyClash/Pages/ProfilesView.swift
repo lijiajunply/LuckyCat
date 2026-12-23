@@ -273,25 +273,28 @@ struct ProfilesView: View {
     }
 
     @ViewBuilder private func memberRows(_ names: [String], profile: Profile, group: ClashImportGroup?) -> some View {
+        let nodes = Dictionary(profile.nodes.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         if names.isEmpty {
             Text("没有符合条件的节点。").foregroundStyle(.secondary)
         } else if usesGrid {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8)], spacing: 8) {
                 ForEach(names, id: \.self) { member in
-                    memberRow(member, profile: profile, group: group)
+                    memberRow(member, node: nodes[member], profile: profile, group: group)
                         .padding(8)
                         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
                 }
             }
         } else {
             ForEach(names, id: \.self) { member in
-                memberRow(member, profile: profile, group: group)
+                memberRow(member, node: nodes[member], profile: profile, group: group)
             }
         }
     }
 
-    @ViewBuilder private func memberRow(_ member: String, profile: Profile, group: ClashImportGroup?) -> some View {
-        if let node = profile.nodes.first(where: { $0.name == member }) {
+    @ViewBuilder private func memberRow(
+        _ member: String, node: Profile.Node?, profile: Profile, group: ClashImportGroup?
+    ) -> some View {
+        if let node {
             ProfileNodeRow(vpn: vpn, profile: profile, node: node, group: group)
                 .id(rowID(member, group: group?.name))
         } else if let group {
@@ -304,18 +307,22 @@ struct ProfilesView: View {
         _ names: [String], profile: Profile, group: ClashImportGroup? = nil, includeAll: Bool = false
     ) -> [String] {
         let testURL = group.map { PrototypeVPN.normalizedTestURL($0.testURL) }
+        // Read once: sorting would otherwise resolve the test URL per comparison.
+        let delays = hidesTimedOut || sortOrder == .latency
+            ? vpn.latencyDelays(profileID: profile.id, testURL: testURL) : [:]
         var seen: Set<String> = []
         let filtered = names.filter { name in
             seen.insert(name).inserted && (includeAll || matches(name))
-                && (!hidesTimedOut || vpn.latencyState(for: name, profileID: profile.id, testURL: testURL) != .failed)
+                && (!hidesTimedOut || (delays[name] ?? 0) >= 0
+                    || vpn.latencyState(for: name, profileID: profile.id, testURL: testURL) == .testing)
         }
         switch sortOrder {
         case .configuration: return filtered
         case .name: return filtered.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         case .latency:
+            func delay(_ name: String) -> Int { delays[name].flatMap { $0 >= 0 ? $0 : nil } ?? .max }
             return filtered.sorted { first, second in
-                let lhs = vpn.latencyValue(for: first, profileID: profile.id, testURL: testURL) ?? Int.max
-                let rhs = vpn.latencyValue(for: second, profileID: profile.id, testURL: testURL) ?? Int.max
+                let lhs = delay(first), rhs = delay(second)
                 return lhs == rhs ? first.localizedStandardCompare(second) == .orderedAscending : lhs < rhs
             }
         }

@@ -86,8 +86,10 @@ enum RemoteImport {
         _ url: URL, configuration: URLSessionConfiguration
     ) async throws -> Response {
         try await download(url) { request in
-            try await StreamDownload(limit: maximumBytes, originalURL: url, configuration: configuration)
-                .run(request)
+            try await StreamDownload(
+                limit: maximumBytes, originalURL: url, configuration: configuration,
+                verifyCertificate: UserDefaults.standard.object(forKey: verifyCertificateKey) as? Bool ?? true
+            ).run(request)
         }
     }
 
@@ -154,7 +156,7 @@ enum RemoteImport {
 /// Streams the response and cancels as soon as the declared or streamed size
 /// exceeds the limit, so a hostile server cannot make the app buffer an
 /// unbounded body.
-private final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let limit: Int
     private let originalURL: URL
@@ -165,9 +167,11 @@ private final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked
     private var continuation: CheckedContinuation<RemoteImport.Response, Error>?
     private var session: URLSession?
     private var finished = false
-    private let verifyCertificate = UserDefaults.standard.object(forKey: RemoteImport.verifyCertificateKey) as? Bool ?? true
+    private var cancelled = false
+    private let verifyCertificate: Bool
 
-    init(limit: Int, originalURL: URL, configuration: URLSessionConfiguration) {
+    init(limit: Int, originalURL: URL, configuration: URLSessionConfiguration, verifyCertificate: Bool) {
+        self.verifyCertificate = verifyCertificate
         self.limit = limit
         self.originalURL = originalURL
         self.configuration = configuration
@@ -184,9 +188,22 @@ private final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked
             )
             lock.lock()
             self.session = session
+            let cancelled = self.cancelled
             lock.unlock()
-            session.dataTask(with: request).resume()
+            let task = session.dataTask(with: request)
+            task.resume()
+            if cancelled { task.cancel() }
         }
+    }
+
+    /// Ends the transfer; `run` then throws. Subscription imports do not use
+    /// this, so they still finish when their view goes away.
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let session = self.session
+        lock.unlock()
+        session?.invalidateAndCancel()
     }
 
     func urlSession(

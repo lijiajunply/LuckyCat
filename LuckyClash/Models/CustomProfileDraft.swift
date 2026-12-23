@@ -62,7 +62,7 @@ struct CustomProfileRecipe: Codable {
     }
 }
 
-struct CustomProfileDraft {
+nonisolated struct CustomProfileDraft {
     struct Group: Identifiable, Codable {
         var id = UUID()
         var name: String
@@ -77,7 +77,8 @@ struct CustomProfileDraft {
         let yaml: String
     }
 
-    struct Inventory {
+    /// Holds immutable JSON values only, so it may cross to the main actor.
+    struct Inventory: @unchecked Sendable {
         var proxies: [[String: Any]] = []
         var proxyProviders: [String: Any] = [:]
         var ruleProviders: [String: Any] = [:]
@@ -97,25 +98,42 @@ struct CustomProfileDraft {
         var inventory: Inventory
     }
 
-    static func resolveSources(
-        recipe: CustomProfileRecipe, profiles: [Profile], excluding profileID: UUID? = nil,
-        load: (Profile) throws -> String
-    ) throws -> ResolvedSources {
+    /// A validated source profile, detached from the library so its document
+    /// can be read and parsed off the main actor.
+    struct SourceReference {
+        let name: String
+        let profileID: UUID
+        let revision: UUID
+    }
+
+    @MainActor static func references(
+        recipe: CustomProfileRecipe, profiles: [Profile], excluding profileID: UUID? = nil
+    ) throws -> [SourceReference] {
         let ids = recipe.sourceProfileIDs
         guard Set(ids).count == ids.count, profileID.map({ !ids.contains($0) }) ?? true else {
             throw Failure.invalid("自定义配置的来源无效。")
         }
         let byID = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var sources: [Source] = []
-        var revisions: [UUID: UUID] = [:]
-        for id in ids {
+        return try ids.map { id in
             guard let profile = byID[id], profile.resolvedEngine == .clash, let revision = profile.clashRevision else {
                 throw Failure.invalid("部分来源配置已删除或不可用，请重新选择。")
             }
-            sources.append(Source(name: profile.name, yaml: try load(profile)))
-            revisions[id] = revision
+            return SourceReference(name: profile.name, profileID: id, revision: revision)
         }
-        let links = recipe.manualLinks.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func revisions(of references: [SourceReference]) -> [UUID: UUID] {
+        Dictionary(references.map { ($0.profileID, $0.revision) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func resolve(
+        _ references: [SourceReference], manualLinks: String,
+        load: (SourceReference) throws -> String = {
+            try ClashTunnelStore.load(profileID: $0.profileID, revision: $0.revision)
+        }
+    ) throws -> ResolvedSources {
+        var sources = try references.map { Source(name: $0.name, yaml: try load($0)) }
+        let links = manualLinks.trimmingCharacters(in: .whitespacesAndNewlines)
         if !links.isEmpty {
             let imported = try ClashImport.parse(Data(links.utf8))
             guard let yaml = imported.clashYAML else { throw ClashImport.Failure.unreadable }
@@ -125,7 +143,26 @@ struct CustomProfileDraft {
         guard !inventory.proxyNames.isEmpty || !inventory.proxyProviders.isEmpty else {
             throw Failure.invalid("请选择包含节点的配置或输入节点链接。")
         }
-        return ResolvedSources(sources: sources, revisions: revisions, inventory: inventory)
+        return ResolvedSources(sources: sources, revisions: revisions(of: references), inventory: inventory)
+    }
+
+    @concurrent static func resolveInBackground(
+        _ references: [SourceReference], manualLinks: String
+    ) async throws -> ResolvedSources {
+        try resolve(references, manualLinks: manualLinks)
+    }
+
+    @concurrent static func buildInBackground(
+        inventory: Inventory, groups: [Group], rules: [String]
+    ) async throws -> String {
+        try build(inventory: inventory, groups: groups, rules: rules)
+    }
+
+    @concurrent static func generate(
+        sources: [SourceReference], manualLinks: String, groups: [Group], rules: [String]
+    ) async throws -> String {
+        let resolved = try resolve(sources, manualLinks: manualLinks)
+        return try build(inventory: resolved.inventory, groups: groups, rules: rules)
     }
 
     static func inventory(_ sources: [Source]) throws -> Inventory {

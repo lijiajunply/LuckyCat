@@ -241,6 +241,7 @@ final class ClashEngine: NSObject, @unchecked Sendable {
         memoryPressureMonitor?.cancel()
         memoryPressureMonitor = nil
         stateLock.lock()
+        if let bridge { Self.logBridgeSummary(bridge.snapshot()) }
         bridge?.stop()
         bridge = nil
         let current = service
@@ -256,6 +257,21 @@ final class ClashEngine: NSObject, @unchecked Sendable {
         pathLock.lock()
         interfaceListener = nil
         pathLock.unlock()
+    }
+
+    /// Counters only, for judging bridge throughput on real devices.
+    private static func logBridgeSummary(_ value: PacketFlowBridgeSnapshot) {
+        log.notice("""
+        packet bridge summary: \
+        up \(value.packetsToCore, privacy: .public) packets/\(value.bytesToCore, privacy: .public) bytes, \
+        dropped \(value.droppedToCore, privacy: .public), \
+        queue avg \(value.averageQueueLatencyNanoseconds / 1_000, privacy: .public) us \
+        max \(value.maxQueueLatencyNanoseconds / 1_000, privacy: .public) us, \
+        peak \(value.peakPendingPackets, privacy: .public) packets, \
+        would-block \(value.sendWouldBlockCount, privacy: .public); \
+        down \(value.packetsToSystem, privacy: .public) packets in \(value.systemWriteCalls, privacy: .public) writes, \
+        dropped \(value.droppedToSystem, privacy: .public)
+        """)
     }
 
     private func prepareCore() throws {

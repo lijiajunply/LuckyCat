@@ -74,10 +74,12 @@ struct ContentView: View {
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.yaml, .json, .plainText]) { result in
             switch result {
             case .success(let url):
-                vpn.importFile(url)
-                showingPreview = vpn.hasStagedImport
-                if !showingPreview, let error = vpn.importError {
-                    vpn.showToast(error)
+                Task {
+                    await vpn.importFile(url)
+                    showingPreview = vpn.hasStagedImport
+                    if !showingPreview, let error = vpn.importError {
+                        vpn.showToast(error)
+                    }
                 }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
@@ -87,7 +89,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showingPaste, onDismiss: presentStagedPreview) {
             PasteConfiguration(name: $pendingImportName) { text in
-                vpn.stage(Data(text.utf8))
+                await vpn.stage(Data(text.utf8))
                 return vpn.imported.isEmpty ? vpn.importError : nil
             }
         }
@@ -189,11 +191,13 @@ struct ContentView: View {
             }
         } else {
             // Share links, a raw Clash YAML, or a base64 subscription bundle.
-            vpn.stage(Data(payload.utf8))
-            if vpn.hasStagedImport {
-                showingPreview = true
-            } else {
-                vpn.message = vpn.importError ?? "二维码内容不是有效的配置链接。"
+            Task {
+                await vpn.stage(Data(payload.utf8))
+                if vpn.hasStagedImport {
+                    showingPreview = true
+                } else {
+                    vpn.message = vpn.importError ?? "二维码内容不是有效的配置链接。"
+                }
             }
         }
     }

@@ -50,7 +50,7 @@ struct CustomProfileDraftTests {
         return profile
     }
 
-    @Test func resolvesCurrentSourceAndDetectsStaleOrMissingRevisions() throws {
+    @Test @MainActor func resolvesCurrentSourceAndDetectsStaleOrMissingRevisions() throws {
         let id = UUID(), oldRevision = UUID(), newRevision = UUID()
         let source = Profile(id: id, name: "Source", nodes: [], selectedNodeID: UUID(),
                              engine: .clash, clashRevision: newRevision)
@@ -59,7 +59,8 @@ struct CustomProfileDraftTests {
         var recipe = CustomProfileRecipe(sourceProfileIDs: [id], manualLinks: "", groups: [group], rules: [],
                                          sourceRevisions: [id: oldRevision])
         #expect(recipe.sourcesChanged(in: [source]))
-        let resolved = try CustomProfileDraft.resolveSources(recipe: recipe, profiles: [source]) { _ in
+        let references = try CustomProfileDraft.references(recipe: recipe, profiles: [source])
+        let resolved = try CustomProfileDraft.resolve(references, manualLinks: "") { _ in
             "proxies:\n  - {name: New, type: socks5, server: example.com, port: 1080}\n"
         }
         #expect(resolved.inventory.proxyNames == ["New"])
@@ -67,10 +68,10 @@ struct CustomProfileDraftTests {
         #expect(!recipe.sourcesChanged(in: [source]))
         #expect(recipe.sourcesChanged(in: []))
         #expect(throws: (any Error).self) {
-            try CustomProfileDraft.resolveSources(recipe: recipe, profiles: [], load: { _ in "" })
+            try CustomProfileDraft.references(recipe: recipe, profiles: [])
         }
         #expect(throws: (any Error).self) {
-            try CustomProfileDraft.resolveSources(recipe: recipe, profiles: [source], excluding: id, load: { _ in "" })
+            try CustomProfileDraft.references(recipe: recipe, profiles: [source], excluding: id)
         }
         let restoredRevision = UUID()
         recipe.remapSourceRevisions(original: [id: newRevision], restored: [id: restoredRevision])

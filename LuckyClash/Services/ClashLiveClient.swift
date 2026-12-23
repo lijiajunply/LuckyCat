@@ -27,9 +27,11 @@ nonisolated enum ClashLiveFailure: LocalizedError, Equatable {
 /// restarting the tunnel.
 ///
 /// The transport is a set of websocket streams over that socket, so every call
-/// is kept off the main actor and guarded by a serial queue. A small lease
-/// count lets the network page hold a long-lived session while one-shot
-/// operations (mode, node, latency) borrow the same client.
+/// is kept off the main actor. The session and quick commands share a serial
+/// queue; calls that wait on remote servers use a concurrent one, so a latency
+/// test cannot hold up a node or mode change. A small lease count lets the
+/// network page hold a long-lived session while one-shot operations (mode,
+/// node, latency) borrow the same client.
 nonisolated final class ClashLiveClient: @unchecked Sendable {
     /// `<App Group container>/clash.sock`, matching the base path the packet
     /// tunnel hands to `ClashSetup`. The simulator gives each process its own
@@ -59,6 +61,11 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
     private static let statusInterval: Int64 = 1000
 
     private let queue = DispatchQueue(label: "com.luckyfish.LuckyClash.clash.live")
+    private let remoteQueue = DispatchQueue(
+        label: "com.luckyfish.LuckyClash.clash.live.remote", attributes: .concurrent
+    )
+    /// Calls currently using a client; a lost session is closed after them.
+    private let inFlight = DispatchGroup()
     private let stateLock = NSLock()
     private var client: ClashAPIClient?
     private var handler: LiveHandler?
@@ -188,7 +195,7 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
     }
 
     func diagnoseDNS(name: String, type: String) async throws -> (String, String) {
-        try await using { client in
+        try await using(on: remoteQueue) { client in
             var error: NSError?
             let answer = client.queryDNS(name, qType: type, error: &error)
             if let error { throw error }
@@ -252,7 +259,7 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
     }
 
     func updateProvider(_ provider: ClashProvider) async throws {
-        try await using { client in
+        try await using(on: remoteQueue) { client in
             switch provider.kind {
             case .proxy: _ = try client.updateProxyProvider(provider.name)
             case .rule: _ = try client.updateRuleProvider(provider.name)
@@ -261,7 +268,7 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
     }
 
     func healthCheckProvider(_ provider: ClashProvider) async throws {
-        try await using { client in
+        try await using(on: remoteQueue) { client in
             _ = try client.healthCheckProxyProvider(provider.name)
         }
     }
@@ -292,20 +299,11 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
             cancelledTests = false
         }
 
-        try await acquire()
-        defer { release() }
-
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Int], Error>) in
-            queue.async { [self] in
-                guard let client = currentClient(), let socketPath = Self.socketPath else {
-                    continuation.resume(throwing: ClashLiveFailure.unavailable)
-                    return
-                }
-                let results = measure(
-                    client: client, names: names, testURL: url, timeout: timeout, socketPath: socketPath, progress: progress
-                )
-                continuation.resume(returning: results)
-            }
+        return try await using(on: remoteQueue) { [self] client in
+            guard let socketPath = Self.socketPath else { throw ClashLiveFailure.unavailable }
+            return measure(
+                client: client, names: names, testURL: url, timeout: timeout, socketPath: socketPath, progress: progress
+            )
         }
     }
 
@@ -375,7 +373,7 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
         handler?.suppressDisconnect()
         if let client {
             let box = ClientBox(client: client)
-            queue.async { box.client.close() }
+            inFlight.notify(queue: queue) { box.client.close() }
         }
         stateLock.lock()
         let disconnect = onDisconnect
@@ -421,12 +419,13 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
     }
 
     private func using<T: Sendable>(
+        on lane: DispatchQueue? = nil,
         _ body: @escaping @Sendable (ClashAPIClient) throws -> T
     ) async throws -> T {
         try await acquire()
         defer { release() }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-            queue.async { [self] in
+            (lane ?? queue).async(group: inFlight) { [self] in
                 guard let client = currentClient() else {
                     continuation.resume(throwing: ClashLiveFailure.unavailable)
                     return

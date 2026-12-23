@@ -26,29 +26,29 @@ struct MacPlatformTests {
           - {name: Proxy, type: select, proxies: [Node]}
         rules: [MATCH,Proxy]
         """
-        vpn.stage(Data(yaml.utf8))
-        #expect(vpn.saveImport(named: "Source", selectedNode: ""))
+        await vpn.stage(Data(yaml.utf8))
+        #expect(await vpn.saveImport(named: "Source", selectedNode: ""))
         let source = try #require(vpn.library.selectedProfile)
         let recipe = CustomProfileRecipe(
             sourceProfileIDs: [source.id], manualLinks: "",
             groups: [.init(name: "Proxy", type: "select", members: ["Node"], providers: [], testURL: "")],
             rules: ["MATCH,Proxy"], sourceRevisions: [source.id: try #require(source.clashRevision)]
         )
-        vpn.stage(Data(yaml.utf8))
-        #expect(vpn.saveImport(named: "Dependent", selectedNode: "", customRecipe: recipe))
+        await vpn.stage(Data(yaml.utf8))
+        #expect(await vpn.saveImport(named: "Dependent", selectedNode: "", customRecipe: recipe))
         let dependent = try #require(vpn.library.selectedProfile)
 
         #expect(await vpn.saveConfiguration(yaml.replacingOccurrences(of: "192.0.2.1", with: "192.0.2.2"), for: source))
         let refreshed = try #require(vpn.library.profiles.first { $0.id == dependent.id })
         #expect(refreshed.clashRevision != dependent.clashRevision)
-        #expect(try vpn.configurationText(for: refreshed).contains("192.0.2.2"))
+        #expect(try await vpn.configurationText(for: refreshed).contains("192.0.2.2"))
         #expect(refreshed.customRecipe?.sourcesChanged(in: vpn.library.profiles) == false)
 
         let latestSource = try #require(vpn.library.profiles.first { $0.id == source.id })
         #expect(await vpn.saveConfiguration(yaml.replacingOccurrences(of: "Node", with: "Renamed"), for: latestSource))
         let unchanged = try #require(vpn.library.profiles.first { $0.id == dependent.id })
         #expect(unchanged.clashRevision == refreshed.clashRevision)
-        #expect(try vpn.configurationText(for: unchanged).contains("192.0.2.2"))
+        #expect(try await vpn.configurationText(for: unchanged).contains("192.0.2.2"))
         #expect(unchanged.customRecipe?.sourcesChanged(in: vpn.library.profiles) == true)
         #expect(vpn.message?.contains("未能联动更新") == true)
         #expect(vpn.issue == nil)
@@ -114,18 +114,18 @@ struct MacPlatformTests {
         rules:
           - MATCH,Proxy
         """
-        vpn.stage(Data(yaml.utf8))
+        await vpn.stage(Data(yaml.utf8))
         let node = try #require(vpn.imported.first)
-        #expect(vpn.saveImport(named: "Portable", selectedNode: node.id))
+        #expect(await vpn.saveImport(named: "Portable", selectedNode: node.id))
         let original = try #require(vpn.library.selectedProfile)
-        let storedYAML = try vpn.configurationText(for: original)
+        let storedYAML = try await vpn.configurationText(for: original)
         let backup = try vpn.exportBackup(password: "test-password")
         try await vpn.restoreBackup(backup, password: "test-password")
         let restored = try #require(vpn.library.selectedProfile)
         #expect(restored.id == original.id)
         #expect(restored.name == original.name)
         #expect(restored.clashRevision != original.clashRevision)
-        #expect(try vpn.configurationText(for: restored) == storedYAML)
+        #expect(try await vpn.configurationText(for: restored) == storedYAML)
         #expect(controller.startCount == 0)
         if let revision = original.clashRevision { ClashTunnelStore.remove(revision: revision) }
         if let revision = restored.clashRevision { ClashTunnelStore.remove(revision: revision) }
@@ -162,6 +162,78 @@ struct MacPlatformTests {
         #expect(throws: (any Error).self) {
             try MacConfigurationPolicy.prepare(unsafe, resources: resources, runtime: runtime)
         }
+    }
+
+    @Test func stagesGeodataOnlyWhenTheSourceChanged() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resources = root.appending(path: "resources"), runtime = root.appending(path: "runtime")
+        try PlatformEnvironment.privateDirectory(resources)
+        let source = resources.appending(path: "GeoIP.dat")
+        let staged = runtime.appending(path: "working/GeoIP.dat")
+        func inode() throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: staged.path)[.systemFileNumber] as? Int
+        }
+        try Data("first".utf8).write(to: source)
+        try MacConfigurationPolicy.stageGeodata(from: resources, runtime: runtime)
+        let first = try inode()
+        try MacConfigurationPolicy.stageGeodata(from: resources, runtime: runtime)
+        #expect(try inode() == first)
+
+        // Same size, different content and date.
+        try Data("other".utf8).write(to: source)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(5)], ofItemAtPath: source.path)
+        try MacConfigurationPolicy.stageGeodata(from: resources, runtime: runtime)
+        #expect(try String(contentsOf: staged, encoding: .utf8) == "other")
+
+        try FileManager.default.removeItem(at: source)
+        try FileManager.default.createSymbolicLink(at: source, withDestinationURL: staged)
+        #expect(throws: (any Error).self) {
+            try MacConfigurationPolicy.stageGeodata(from: resources, runtime: runtime)
+        }
+    }
+
+    @Test @MainActor func overridesAreStagedPerProfileAndRemovedWhenCleared() async throws {
+        let vpn = PrototypeVPN(tunnel: FakeTunnelController())
+        await vpn.refresh()
+        let originalLibrary = vpn.library
+        defer {
+            for profile in vpn.library.profiles where !originalLibrary.profiles.contains(where: { $0.id == profile.id }) {
+                if let revision = profile.clashRevision { ClashTunnelStore.remove(revision: revision) }
+                if let revision = profile.effectiveRevision { ClashTunnelStore.remove(revision: revision) }
+            }
+            try? originalLibrary.save()
+        }
+        let yaml = """
+        proxies:
+          - {name: Node, type: socks5, server: 192.0.2.1, port: 1080}
+        proxy-groups:
+          - {name: Proxy, type: select, proxies: [Node]}
+        rules:
+          - MATCH,Proxy
+        """
+        await vpn.stage(Data(yaml.utf8))
+        #expect(!vpn.busy)
+        #expect(await vpn.saveImport(named: "Overridden", selectedNode: ""))
+        #expect(!vpn.busy)
+        let id = try #require(vpn.library.selectedProfile).id
+        var overrides = ConfigurationOverrides.empty
+        overrides.prependRules = ["DOMAIN,example.com,DIRECT"]
+        try await vpn.saveOverrides(overrides, profileID: id)
+        let overridden = try #require(vpn.library.profiles.first { $0.id == id })
+        #expect(overridden.effectiveRevision != nil)
+        #expect(try await vpn.effectiveConfiguration(for: overridden).contains("DOMAIN,example.com,DIRECT"))
+        #expect(try await !vpn.configurationText(for: overridden).contains("DOMAIN,example.com,DIRECT"))
+
+        // Updating the document keeps the override and composes it again.
+        #expect(await vpn.saveConfiguration(yaml.replacingOccurrences(of: "192.0.2.1", with: "192.0.2.9"), for: overridden))
+        let updated = try #require(vpn.library.profiles.first { $0.id == id })
+        let effective = try await vpn.effectiveConfiguration(for: updated)
+        #expect(effective.contains("192.0.2.9") && effective.contains("DOMAIN,example.com,DIRECT"))
+
+        try await vpn.saveOverrides(.empty, profileID: id)
+        #expect(vpn.library.profiles.first { $0.id == id }?.effectiveRevision == nil)
+        #expect(!vpn.busy)
     }
 
     @Test @MainActor func preparationFailureEndsBusyStateWithoutStartingVPN() async {

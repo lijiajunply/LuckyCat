@@ -90,7 +90,7 @@ struct RulesInspectorView: View {
             if live && (query.isEmpty || hitsOnly) {
                 current = try await vpn.live.rules(offset: offset, limit: pageSize, types: types, hits: hitsOnly)
             } else {
-                let yaml = try vpn.effectiveConfiguration(for: profile)
+                let yaml = try await vpn.effectiveConfiguration(for: profile)
                 let catalog = try await Self.readRules(yaml, offset: offset, limit: pageSize, query: query, types: types)
                 if live && !catalog.rules.isEmpty {
                     current = await addLiveStatistics(to: catalog, key: key)
@@ -144,7 +144,7 @@ struct RulesInspectorView: View {
         testing = true
         defer { testing = false }
         do {
-            let yaml = try vpn.effectiveConfiguration(for: profile)
+            let yaml = try await vpn.effectiveConfiguration(for: profile)
             let match = try await ClashLatencyTester.shared.simulateRule(
                 yaml, host: input
             )

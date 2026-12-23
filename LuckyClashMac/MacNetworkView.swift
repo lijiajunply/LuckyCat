@@ -36,9 +36,18 @@ struct MacNetworkView: View {
         }.sorted(using: logSort)
     }
     private var detail: ClashConnection? {
-        connections.first { $0.id == selection } ?? requests.first { $0.id == selection }?.connection
+        (pausedConnections ?? store.connections).first { $0.id == selection }
+            ?? (pausedRequests ?? store.requests).first { $0.id == selection }?.connection
     }
-    private var exportText: String {
+    /// Enough to enable the button without filtering, sorting and formatting.
+    private var hasExport: Bool {
+        switch feed {
+        case .connections: !(pausedConnections ?? store.connections).isEmpty
+        case .requests: !(pausedRequests ?? store.requests).isEmpty
+        case .logs: !(pausedLogs ?? store.logs).isEmpty
+        }
+    }
+    private func exportText() -> String {
         if feed == .logs { return logs.map { "\($0.date.ISO8601Format()) [\($0.level.title)] \($0.payload)" }.joined(separator: "\n") }
         let values = feed == .connections ? connections : requests.map(\.connection)
         return values.map { "\($0.destinationWithPort)\t\($0.outboundName)\t\($0.ruleSummary)\t↓\($0.download)\t↑\($0.upload)" }.joined(separator: "\n")
@@ -78,8 +87,10 @@ struct MacNetworkView: View {
         .navigationTitle("网络")
         .searchable(text: $search, prompt: "搜索目标、节点、规则或日志")
         .toolbar {
-            ShareLink(item: exportText) { Label("导出", systemImage: "square.and.arrow.up") }
-                .disabled(exportText.isEmpty)
+            ShareLink(item: NetworkExport { exportText() }, preview: SharePreview("LuckyClash \(feed.title)")) {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }
+            .disabled(!hasExport)
             if feed != .connections {
                 Button("清除", systemImage: "trash", role: .destructive) { showingClear = true }
             }

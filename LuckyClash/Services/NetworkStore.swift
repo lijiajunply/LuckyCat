@@ -69,13 +69,21 @@ final class NetworkStore {
 
     @ObservationIgnored private let live: ClashLiveClient
     @ObservationIgnored private var supervisor: Task<Void, Never>?
+    /// At debug level a single request emits about a dozen lines, so they are
+    /// appended in batches. The stream stays subscribed on every page because
+    /// the core does not replay earlier lines to a late subscriber.
+    @ObservationIgnored private var logUpdates: UpdateBatcher<ClashLogEntry>?
 
     init(live: ClashLiveClient) {
         self.live = live
+        let logUpdates = UpdateBatcher<ClashLogEntry>(
+            interval: .milliseconds(250), limit: Self.maximumLogs
+        ) { [weak self] entries in
+            self?.append(entries)
+        }
+        self.logUpdates = logUpdates
         live.configure(
-            onLog: { [weak self] entry in
-                Task { @MainActor [weak self] in self?.append(entry) }
-            },
+            onLog: { logUpdates.append($0) },
             onConnections: { [weak self] snapshot in
                 Task { @MainActor [weak self] in self?.apply(snapshot) }
             },
@@ -118,6 +126,7 @@ final class NetworkStore {
 
     func stop() {
         guard isRunning else { return }
+        logUpdates?.flush()
         isRunning = false
         supervisor?.cancel()
         supervisor = nil
@@ -186,6 +195,7 @@ final class NetworkStore {
     }
 
     func clearLogs() {
+        logUpdates?.discard()
         logs.removeAll()
     }
 
@@ -201,12 +211,10 @@ final class NetworkStore {
 
     // MARK: - Stream updates
 
-    private func append(_ entry: ClashLogEntry) {
+    private func append(_ entries: [ClashLogEntry]) {
         guard isRunning else { return }
-        logs.append(entry)
-        if logs.count > Self.maximumLogs {
-            logs.removeFirst(logs.count - Self.maximumLogs)
-        }
+        // One assignment, so observers refresh once per batch.
+        logs = (logs + entries).suffix(Self.maximumLogs)
     }
 
     private func apply(_ snapshot: ClashConnectionsSnapshot) {

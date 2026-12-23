@@ -55,9 +55,27 @@ nonisolated enum MacConfigurationPolicy {
         for name in ["GeoIP.dat", "GeoSite.dat", "geoip.metadb"] {
             let source = resources.appending(path: name)
             guard FileManager.default.fileExists(atPath: source.path) else { continue }
+            let destination = working.appending(path: name)
+            // Reloads stage the same resources again. Copying carries the
+            // source's modification date over so unchanged files are skipped.
+            let stamp = fileStamp(source)
+            if let stamp, let existing = fileStamp(destination), existing.size == stamp.size,
+               abs(existing.modified.timeIntervalSince(stamp.modified)) < 0.001 { continue }
             let data = try PlatformEnvironment.read(source, maximumBytes: 64 * 1024 * 1024)
-            try PlatformEnvironment.write(data, to: working.appending(path: name))
+            try PlatformEnvironment.write(data, to: destination)
+            if let stamp {
+                try? FileManager.default.setAttributes([.modificationDate: stamp.modified], ofItemAtPath: destination.path)
+            }
         }
+    }
+
+    /// Nil for anything but a regular file; the attributes do not follow links.
+    private static func fileStamp(_ url: URL) -> (size: UInt64, modified: Date)? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return (size.uint64Value, modified)
     }
 }
 #endif

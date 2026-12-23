@@ -105,7 +105,7 @@ struct ClashLiveParsingTests {
         #expect(ClashLiveParsing.traffic(from: "not json") == nil)
     }
 
-    @Test @MainActor func stagesLegacyWireGuardJSON() {
+    @Test @MainActor func stagesLegacyWireGuardJSON() async {
         let privateKey = Data(repeating: 1, count: 32).base64EncodedString()
         let publicKey = Data(repeating: 2, count: 32).base64EncodedString()
         let json = """
@@ -114,7 +114,7 @@ struct ClashLiveParsingTests {
         "peerPublicKey":"\(publicKey)"}
         """
         let vpn = PrototypeVPN()
-        vpn.stage(Data(json.utf8))
+        await vpn.stage(Data(json.utf8))
         #expect(vpn.hasStagedImport)
         #expect(!vpn.imported.isEmpty)
         #expect(vpn.importError == nil)

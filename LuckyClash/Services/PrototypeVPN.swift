@@ -76,6 +76,7 @@ final class PrototypeVPN {
     private var latencyResultsByURL: [UUID: [String: [String: Int]]] = [:]
     private var latencyPendingURL: String?
     private var latencyRequestID: UUID?
+    @ObservationIgnored private var latencyUpdates: UpdateBatcher<(String, Int)>?
     private(set) var liveGroups: [String: ClashGroupState] = [:]
     private var liveGroupsProfileID: UUID?
     private var liveGroupsRequest = 0
@@ -140,31 +141,44 @@ final class PrototypeVPN {
         !switchingProfile && (!busy || latencyTesting) && (!isActive || (status == .connected && canStop))
     }
 
-    func importFile(_ url: URL) {
+    func importFile(_ url: URL) async {
         guard !busy, !switchingProfile else { return }
-        let securityScoped = url.startAccessingSecurityScopedResource()
-        defer { if securityScoped { url.stopAccessingSecurityScopedResource() } }
         do {
-            let file = try FileHandle(forReadingFrom: url)
-            defer { try? file.close() }
-            stage(try file.read(upToCount: ClashImport.maximumBytes + 1) ?? Data())
+            let data = try await withBusy {
+                try await ConfigurationWorker.read(url, upTo: ClashImport.maximumBytes + 1)
+            }
+            await stage(data)
         } catch {
             importError = "无法读取配置文件。"
         }
     }
 
-    func stage(_ data: Data, sourceURL: URL? = nil) {
+    func stage(_ data: Data, sourceURL: URL? = nil) async {
         guard !busy, !switchingProfile else { return }
         do {
-            apply(try ClashImport.parse(data), sourceURL: sourceURL)
+            apply(try await withBusy { try await Self.parseDocument(data) }, sourceURL: sourceURL)
+        } catch {
+            discardImport()
+            importError = Self.describeImport(error)
+        }
+    }
+
+    /// Holds off other profile operations while background work is awaited.
+    private func withBusy<T>(_ work: () async throws -> T) async rethrows -> T {
+        busy = true
+        defer { busy = false }
+        return try await work()
+    }
+
+    /// Falls back to the retired WireGuard format, which is limited to 32 KB,
+    /// and reports the Clash error when neither parser accepts the data.
+    private static func parseDocument(_ data: Data) async throws -> ImportedConfiguration {
+        do {
+            return try await ConfigurationWorker.parse(data)
         } catch let clashError {
-            do {
-                let legacy = try ConfigurationImport.parse(data)
-                apply(try ClashImport.fromLegacy(legacy), sourceURL: sourceURL)
-            } catch {
-                discardImport()
-                importError = Self.describeImport(clashError)
-            }
+            guard let legacy = try? ConfigurationImport.parse(data),
+                  let converted = try? ClashImport.fromLegacy(legacy) else { throw clashError }
+            return converted
         }
     }
 
@@ -183,26 +197,11 @@ final class PrototypeVPN {
         do {
             let response = try await RemoteImport.download(url)
             let metadata = SubscriptionHeader.parse(headers: response.headers)
-            do {
-                let document = try ClashImport.parse(response.data)
-                apply(
-                    document, sourceURL: url,
-                    subscription: metadata.subscription,
-                    suggestedName: metadata.suggestedName
-                )
-            } catch let clashError {
-                do {
-                    let legacy = try ConfigurationImport.parse(response.data)
-                    apply(
-                        try ClashImport.fromLegacy(legacy), sourceURL: url,
-                        subscription: metadata.subscription,
-                        suggestedName: metadata.suggestedName
-                    )
-                } catch {
-                    importError = Self.describeImport(clashError)
-                    return false
-                }
-            }
+            apply(
+                try await Self.parseDocument(response.data), sourceURL: url,
+                subscription: metadata.subscription,
+                suggestedName: metadata.suggestedName
+            )
             return true
         } catch {
             importError = Self.describeImport(error)
@@ -252,7 +251,7 @@ final class PrototypeVPN {
         importError = nil
     }
 
-    func saveImport(named name: String, selectedNode: String, customRecipe: CustomProfileRecipe? = nil) -> Bool {
+    func saveImport(named name: String, selectedNode: String, customRecipe: CustomProfileRecipe? = nil) async -> Bool {
         guard libraryLoaded else {
             importError = PrototypeError.profileStorage.localizedDescription
             return false
@@ -262,10 +261,15 @@ final class PrototypeVPN {
             importError = ClashImport.Failure.unreadable.localizedDescription
             return false
         }
+        busy = true
+        defer { busy = false }
+        // Opening a subscription link can discard the staged import meanwhile.
+        let imported = imported, groups = stagedGroups, warnings = importWarnings
+        let sourceURL = stagedSourceURL, subscription = stagedSubscription
         let profileID = UUID()
         let revision = UUID()
         do {
-            try ClashTunnelStore.save(yaml, profileID: profileID, revision: revision)
+            try await ConfigurationWorker.save(yaml, profileID: profileID, revision: revision)
             var nodes = imported.map { node in
                 Profile.Node(
                     id: UUID(), name: node.name, endpoint: node.endpoint, type: node.type
@@ -282,18 +286,19 @@ final class PrototypeVPN {
             }
             let profile = Profile(
                 id: profileID, name: name, nodes: nodes, selectedNodeID: selected.id,
-                sourceURL: stagedSourceURL, rules: nil, engine: .clash,
+                sourceURL: sourceURL, rules: nil, engine: .clash,
                 clashRevision: revision,
                 clashGroup: synthesizedNode
                     ? nil
-                    : Self.selectableGroup(for: selected, in: stagedGroups),
-                clashGroups: stagedGroups,
-                subscription: stagedSubscription, autoUpdate: true
+                    : Self.selectableGroup(for: selected, in: groups),
+                clashGroups: groups,
+                subscription: subscription, autoUpdate: true
             )
-            var updated = library
             var prepared = profile
             prepared.customRecipe = customRecipe
-            prepared.effectiveRevision = try stageEffectiveConfiguration(for: profile, global: updated.overrides)
+            prepared.effectiveRevision = try await stageEffectiveConfiguration(for: profile, global: library.overrides)
+            // Read the library only after the last suspension point.
+            var updated = library
             updated.profiles.append(prepared)
             defer {
                 if library.profiles.allSatisfy({ $0.id != profile.id }), let revision = prepared.effectiveRevision {
@@ -303,7 +308,6 @@ final class PrototypeVPN {
             if !isActive { updated.selectedProfileID = profileID }
             try updated.save()
             library = updated
-            let warnings = importWarnings
             discardImport()
             message = warnings.isEmpty ? nil : warnings.joined(separator: " ")
             record("配置已保存")
@@ -431,13 +435,13 @@ final class PrototypeVPN {
             }
             if original.resolvedEngine == .clash {
                 guard let yaml = entry.yaml else { throw BackupEncryption.Failure.invalidBackup }
-                _ = try ClashImport.parse(Data(yaml.utf8))
+                _ = try await ConfigurationWorker.parse(Data(yaml.utf8))
                 let revision = UUID()
-                try ClashTunnelStore.save(yaml, profileID: original.id, revision: revision)
+                try await ConfigurationWorker.save(yaml, profileID: original.id, revision: revision)
                 clashFiles.append(revision)
                 var profile = original
                 profile.clashRevision = revision
-                profile.effectiveRevision = try stageEffectiveConfiguration(for: profile, global: restored.overrides)
+                profile.effectiveRevision = try await stageEffectiveConfiguration(for: profile, global: restored.overrides)
                 if let effective = profile.effectiveRevision { clashFiles.append(effective) }
                 restored.profiles.append(profile)
             } else {
@@ -526,27 +530,28 @@ final class PrototypeVPN {
         record("备份已恢复")
     }
 
-    func configurationText(for profile: Profile) throws -> String {
+    func configurationText(for profile: Profile) async throws -> String {
         guard let revision = profile.clashRevision else { throw PrototypeError.missingConfiguration }
-        return try ClashTunnelStore.load(profileID: profile.id, revision: revision)
+        return try await ConfigurationWorker.load(profileID: profile.id, revision: revision)
     }
 
-    func effectiveConfiguration(for profile: Profile) throws -> String {
+    func effectiveConfiguration(for profile: Profile) async throws -> String {
         guard let revision = profile.effectiveRevision ?? profile.clashRevision else {
             throw PrototypeError.missingConfiguration
         }
-        let yaml = try ClashTunnelStore.load(profileID: profile.id, revision: revision)
-        return ClashModeOverride.apply(library.trafficMode, to: yaml)
+        return try await ConfigurationWorker.load(profileID: profile.id, revision: revision, mode: library.trafficMode)
     }
 
-    private func stageEffectiveConfiguration(for profile: Profile, global: ConfigurationOverrides?) throws -> UUID? {
+    private func stageEffectiveConfiguration(
+        for profile: Profile, global: ConfigurationOverrides?
+    ) async throws -> UUID? {
         guard profile.resolvedEngine == .clash,
               (global ?? .empty) != .empty || (profile.overrides ?? .empty) != .empty else { return nil }
-        let raw = try configurationText(for: profile)
-        let text = try ClashOverridePipeline.compose(raw, global: global ?? .empty, profile: profile.overrides ?? .empty)
-        let revision = UUID()
-        try ClashTunnelStore.save(text, profileID: profile.id, revision: revision)
-        return revision
+        guard let revision = profile.clashRevision else { throw PrototypeError.missingConfiguration }
+        return try await ConfigurationWorker.stageEffective(
+            profileID: profile.id, revision: revision,
+            global: global ?? .empty, profile: profile.overrides ?? .empty
+        )
     }
 
     func saveOverrides(_ overrides: ConfigurationOverrides, profileID: UUID?) async throws {
@@ -556,27 +561,30 @@ final class PrototypeVPN {
         }
         busy = true
         defer { busy = false }
-        let previous = library
-        var updated = previous
-        if let profileID {
-            guard let index = updated.profiles.firstIndex(where: { $0.id == profileID }) else {
-                throw PrototypeError.missingConfiguration
-            }
-            updated.profiles[index].overrides = overrides == .empty ? nil : overrides
-        } else {
-            updated.overrides = overrides == .empty ? nil : overrides
+        let stored = overrides == .empty ? nil : overrides
+        if let profileID, !library.profiles.contains(where: { $0.id == profileID }) {
+            throw PrototypeError.missingConfiguration
         }
-        let changed = updated.profiles.indices.filter { profileID == nil || updated.profiles[$0].id == profileID }
-        var staged: [UUID] = []
+        let global = profileID == nil ? stored : library.overrides
+        var staged: [UUID: UUID] = [:]
         var installed = false
         let runningID = isActive ? activeProfileID : nil
         defer {
-            if !installed { for revision in staged { ClashTunnelStore.remove(revision: revision) } }
+            if !installed { for revision in staged.values { ClashTunnelStore.remove(revision: revision) } }
         }
+        for var profile in library.profiles where profileID == nil || profile.id == profileID {
+            if profileID != nil { profile.overrides = stored }
+            staged[profile.id] = try await stageEffectiveConfiguration(for: profile, global: global)
+        }
+        // A live node switch may have saved the library while the documents
+        // were being composed, so start from its current value.
+        let previous = library
+        var updated = previous
+        updated.overrides = global
+        let changed = updated.profiles.indices.filter { profileID == nil || updated.profiles[$0].id == profileID }
         for index in changed {
-            let revision = try stageEffectiveConfiguration(for: updated.profiles[index], global: updated.overrides)
-            updated.profiles[index].effectiveRevision = revision
-            if let revision { staged.append(revision) }
+            if profileID != nil { updated.profiles[index].overrides = stored }
+            updated.profiles[index].effectiveRevision = staged[updated.profiles[index].id]
         }
         try updated.save()
         library = updated
@@ -618,10 +626,13 @@ final class PrototypeVPN {
                            customRecipe: CustomProfileRecipe? = nil, name: String? = nil,
                            refreshDependents: Bool = true, showSuccess: Bool = true) async -> Bool {
         guard libraryLoaded, canUpdateProfile(profile.id),
-              let index = library.profiles.firstIndex(where: { $0.id == profile.id }) else { return false }
+              library.profiles.contains(where: { $0.id == profile.id }) else { return false }
         do {
-            let document = try ClashImport.parse(Data(text.utf8))
-            await updateClash(profile, index: index, sourceURL: profile.sourceURL, replacement: document,
+            let document = try await withBusy { try await ConfigurationWorker.parse(Data(text.utf8)) }
+            // Node choices made while parsing belong to the profile being replaced.
+            guard let index = library.profiles.firstIndex(where: { $0.id == profile.id }) else { return false }
+            let current = library.profiles[index]
+            await updateClash(current, index: index, sourceURL: current.sourceURL, replacement: document,
                               showSuccess: showSuccess, customRecipe: customRecipe, replacementName: name,
                               refreshDependents: refreshDependents)
             return issue == nil
@@ -640,10 +651,13 @@ final class PrototypeVPN {
               var recipe = profile.customRecipe else {
             throw ClashLiveFailure.rejected("自定义配置不可更新。")
         }
-        let resolved = try CustomProfileDraft.resolveSources(recipe: recipe, profiles: library.profiles,
-                                                             excluding: profileID, load: configurationText)
-        let yaml = try CustomProfileDraft.build(inventory: resolved.inventory, groups: recipe.groups, rules: recipe.rules)
-        recipe.sourceRevisions = resolved.revisions
+        let sources = try CustomProfileDraft.references(recipe: recipe, profiles: library.profiles, excluding: profileID)
+        let yaml = try await withBusy {
+            try await CustomProfileDraft.generate(
+                sources: sources, manualLinks: recipe.manualLinks, groups: recipe.groups, rules: recipe.rules
+            )
+        }
+        recipe.sourceRevisions = CustomProfileDraft.revisions(of: sources)
         guard await saveConfiguration(yaml, for: profile, customRecipe: recipe,
                                       refreshDependents: refreshDependents, showSuccess: refreshDependents) else {
             throw ClashLiveFailure.rejected(message ?? "无法保存自定义配置。")
@@ -723,18 +737,19 @@ final class PrototypeVPN {
                 guard let sourceURL else { throw PrototypeError.missingConfiguration }
                 let response = try await RemoteImport.download(sourceURL)
                 let metadata = SubscriptionHeader.parse(headers: response.headers)
-                do {
-                    document = try ClashImport.parse(response.data)
-                } catch {
-                    let legacy = try ConfigurationImport.parse(response.data)
-                    document = try ClashImport.fromLegacy(legacy)
-                }
+                document = try await Self.parseDocument(response.data)
                 Self.merge(metadata.subscription, into: &subscription)
                 subscription.lastUpdated = Date()
             }
             guard let yaml = document.clashYAML else { throw ClashImport.Failure.unreadable }
-            try ClashTunnelStore.save(yaml, profileID: profile.id, revision: revision)
+            try await ConfigurationWorker.save(yaml, profileID: profile.id, revision: revision)
+            var staging = profile
+            staging.engine = .clash
+            staging.clashRevision = revision
+            effectiveRevision = try await stageEffectiveConfiguration(for: staging, global: library.overrides)
 
+            // No suspension from here until the library is saved, so a live
+            // node switch cannot be overwritten by a stale copy.
             var nodes = document.nodes.map { node in
                 Profile.Node(id: UUID(), name: node.name, endpoint: node.endpoint, type: node.type)
             }
@@ -779,9 +794,6 @@ final class PrototypeVPN {
             // no longer necessarily describe the edited document.
             updated.profiles[index].customRecipe = replacement == nil ? profile.customRecipe : customRecipe
             if let replacementName { updated.profiles[index].name = replacementName }
-            effectiveRevision = try stageEffectiveConfiguration(
-                for: updated.profiles[index], global: updated.overrides
-            )
             updated.profiles[index].effectiveRevision = effectiveRevision
             try updated.save()
             library = updated
@@ -864,7 +876,7 @@ final class PrototypeVPN {
         guard let yaml = converted.clashYAML else { throw ClashImport.Failure.unreadable }
 
         let revision = UUID()
-        try ClashTunnelStore.save(yaml, profileID: profile.id, revision: revision)
+        try await ConfigurationWorker.save(yaml, profileID: profile.id, revision: revision)
         let migratedNodes = converted.nodes.map { node in
             Profile.Node(id: UUID(), name: node.name, endpoint: node.endpoint, type: node.type)
         }
@@ -882,9 +894,9 @@ final class PrototypeVPN {
             clashGroups: converted.groups,
             subscription: profile.subscription, autoUpdate: profile.autoUpdate
         )
-        var updated = library
         migrated.overrides = profile.overrides
-        migrated.effectiveRevision = try stageEffectiveConfiguration(for: migrated, global: updated.overrides)
+        migrated.effectiveRevision = try await stageEffectiveConfiguration(for: migrated, global: library.overrides)
+        var updated = library
         updated.profiles[index] = migrated
         try updated.save()
         library = updated
@@ -1227,15 +1239,21 @@ final class PrototypeVPN {
     }
 
     func latencyValue(for nodeName: String, profileID: UUID, testURL: String? = nil) -> Int? {
-        let url = effectiveTestURL(testURL, profileID: profileID)
-        let value = latencyResultsByURL[profileID]?[url]?[nodeName]
-            ?? (latencyResultsByURL[profileID] == nil ? latencyResults[profileID]?[nodeName] : nil)
+        let value = latencyDelays(profileID: profileID, testURL: testURL)[nodeName]
         guard let value, value >= 0 else { return nil }
         return value
     }
 
+    /// Every known delay for one test URL; negative values are failures. Lists
+    /// look this up once instead of resolving the URL for each node.
+    func latencyDelays(profileID: UUID, testURL: String? = nil) -> [String: Int] {
+        guard let byURL = latencyResultsByURL[profileID] else { return latencyResults[profileID] ?? [:] }
+        return byURL[effectiveTestURL(testURL, profileID: profileID)] ?? [:]
+    }
+
     func cancelLatencyTest() {
         guard latencyTesting else { return }
+        latencyUpdates?.flush()
         latencyRequestID = nil
         latencyTester.cancel()
         live.cancelURLTests()
@@ -1351,17 +1369,17 @@ final class PrototypeVPN {
             latencyProfileID = nil
             latencyPending = []
             latencyPendingURL = nil
+            latencyUpdates = nil
             if latencyRequestID == requestID { latencyRequestID = nil }
             if message == "正在停止延迟测试…" { message = nil }
         }
 
+        let updates = latencyBatcher(profileID: profile.id, testURL: testURL, requestID: requestID)
         do {
             let results = try await latencyTester.measure(
                 configuration: yaml, nodes: names, testURL: testURL, timeout: delayTestTimeout
-            ) { [weak self] name, delay in
-                Task { @MainActor [weak self] in
-                    self?.applyLatency(name, delay: delay, profileID: profile.id, testURL: testURL, requestID: requestID)
-                }
+            ) { name, delay in
+                updates.append((name, delay))
             }
             guard latencyRequestID == requestID else { return }
             for (name, delay) in results {
@@ -1400,17 +1418,17 @@ final class PrototypeVPN {
             latencyProfileID = nil
             latencyPending = []
             latencyPendingURL = nil
+            latencyUpdates = nil
             if latencyRequestID == requestID { latencyRequestID = nil }
             if message == "正在停止延迟测试…" { message = nil }
         }
 
+        let updates = latencyBatcher(profileID: profile.id, testURL: testURL, requestID: requestID)
         do {
             let results = try await live.urlTest(
                 names: names, testURL: testURL, timeout: delayTestTimeout
-            ) { [weak self] name, delay in
-                Task { @MainActor [weak self] in
-                    self?.applyLatency(name, delay: delay, profileID: profile.id, testURL: testURL, requestID: requestID)
-                }
+            ) { name, delay in
+                updates.append((name, delay))
             }
             guard latencyRequestID == requestID else { return }
             for (name, delay) in results {
@@ -1468,6 +1486,18 @@ final class PrototypeVPN {
         }
         names.forEach(visit)
         return result
+    }
+
+    /// Results can arrive dozens at a time; each one would otherwise refresh
+    /// and re-sort the whole node list.
+    private func latencyBatcher(profileID: UUID, testURL: String, requestID: UUID) -> UpdateBatcher<(String, Int)> {
+        let updates = UpdateBatcher<(String, Int)>(interval: .milliseconds(200)) { [weak self] results in
+            for (name, delay) in results {
+                self?.applyLatency(name, delay: delay, profileID: profileID, testURL: testURL, requestID: requestID)
+            }
+        }
+        latencyUpdates = updates
+        return updates
     }
 
     private func applyLatency(_ name: String, delay: Int, profileID: UUID, testURL: String, requestID: UUID) {
@@ -1625,10 +1655,11 @@ final class PrototypeVPN {
                     throw PrototypeError.missingConfiguration
                 }
                 let revision = profile.effectiveRevision ?? profile.clashRevision ?? node.id
-                let yaml = try ClashTunnelStore.load(profileID: profile.id, revision: revision)
-                if ClashGeodata.isRequired(yaml) {
+                let yaml = try await ConfigurationWorker.load(profileID: profile.id, revision: revision)
+                let requirements = await ConfigurationWorker.geodataRequirements(for: yaml)
+                if !requirements.isEmpty {
                     connectionPreparation = "正在准备 GeoIP 数据…"
-                    try await ClashGeodata.ensure(yaml: yaml, allowAutomaticUpdate: true)
+                    try await ClashGeodata.ensure(yaml: yaml, requirements: requirements, allowAutomaticUpdate: true)
                     connectionPreparation = "正在准备连接…"
                 }
                 selected = try await saveClash(
@@ -1735,8 +1766,7 @@ final class PrototypeVPN {
                 throw PrototypeError.missingConfiguration
             }
             // Stage prerequisites before the OS can automatically start the configuration.
-            let yaml = try effectiveConfiguration(for: profile)
-            if ClashGeodata.isRequired(yaml) { try await ClashGeodata.ensure(yaml: yaml) }
+            try await ClashGeodata.ensure(yaml: try await effectiveConfiguration(for: profile))
             let stored = try await saveClash(
                 profile: profile, node: node, to: NETunnelProviderManager(), applyNetworkOptions: true
             )
@@ -1936,8 +1966,8 @@ final class PrototypeVPN {
             throw ReloadRejected(message: "全局模式需要选择一个代理节点。")
         }
         do {
-            let yaml = try ClashTunnelStore.load(profileID: selection.profileID, revision: selection.revision)
-            if ClashGeodata.isRequired(yaml) { try await ClashGeodata.ensure(yaml: yaml) }
+            let yaml = try await ConfigurationWorker.load(profileID: selection.profileID, revision: selection.revision)
+            try await ClashGeodata.ensure(yaml: yaml)
         } catch {
             throw ReloadRejected(message: Self.describe(error))
         }

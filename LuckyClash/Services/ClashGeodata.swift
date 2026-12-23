@@ -55,6 +55,9 @@ enum ClashGeodata {
     nonisolated private static let mirrorGeoSite = URL(
         string: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
     )!
+    nonisolated private static let defaultGeoIPDatabase = URL(
+        string: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb"
+    )!
     nonisolated private static let minimumBytes = 100 * 1024
     nonisolated private static let maximumBytes = 64 * 1024 * 1024
     nonisolated private static let requestTimeout: TimeInterval = 30
@@ -88,11 +91,16 @@ enum ClashGeodata {
         return fallback
     }
 
-    nonisolated static func ensure(yaml: String, force: Bool = false, allowAutomaticUpdate: Bool = false) async throws {
-        let requirements = requirements(for: yaml)
+    /// `@concurrent` keeps downloads, validation and writes off the main actor;
+    /// a plain `nonisolated` async function would run on the caller's actor.
+    /// Pass `requirements` when the caller has already planned the document.
+    @concurrent nonisolated static func ensure(
+        yaml: String, requirements planned: [Requirement]? = nil,
+        force: Bool = false, allowAutomaticUpdate: Bool = false
+    ) async throws {
+        let requirements = planned ?? requirements(for: yaml)
         guard force || !requirements.isEmpty else { return }
         let directory = try workingDirectory()
-        let endpoints = endpoints(from: yaml)
         let defaults = UserDefaults.standard
         let customIP = defaults.string(forKey: geoIPSourceKey) ?? ""
         let customSite = defaults.string(forKey: geoSiteSourceKey) ?? ""
@@ -102,27 +110,17 @@ enum ClashGeodata {
         let needsSite = force || requirements.contains { $0.kind == "geosite" }
         if needsIPDat && !customIP.isEmpty && httpsURL(customIP) == nil { throw Failure.invalid(geoIPFileName) }
         if needsSite && !customSite.isEmpty && httpsURL(customSite) == nil { throw Failure.invalid(geoSiteFileName) }
-        var sources: [Resource] = []
-        if needsIPDat {
-            sources.append(Resource(
-                name: geoIPFileName,
-                urls: httpsURL(customIP).map { [$0] } ?? (endpoints.geoIP.isEmpty
-                    ? [mirrorGeoIP, defaultGeoIP] : endpoints.geoIP)
-            ))
-        }
-        if needsSite {
-            sources.append(Resource(
-                name: geoSiteFileName,
-                urls: httpsURL(customSite).map { [$0] } ?? (endpoints.geoSite.isEmpty
-                    ? [mirrorGeoSite, defaultGeoSite] : endpoints.geoSite)
-            ))
-        }
-        if let database = requirements.first(where: { $0.kind == "geoip" && $0.format == "mmdb" }) {
-            let defaultURL = URL(string: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb")!
-            sources.append(Resource(name: geoIPDatabaseFileName, urls: httpsURL(database.url).map { [$0] } ?? [defaultURL]))
-        }
-        for source in sources {
-            let destination = directory.appending(path: source.name)
+        let database = requirements.first { $0.kind == "geoip" && $0.format == "mmdb" }
+        var names: [String] = []
+        if needsIPDat { names.append(geoIPFileName) }
+        if needsSite { names.append(geoSiteFileName) }
+        if database != nil { names.append(geoIPDatabaseFileName) }
+
+        // Reading the document's own URLs parses all of it, so do that only
+        // when something actually has to be downloaded.
+        var documentEndpoints: (geoIP: [URL], geoSite: [URL])?
+        for name in names {
+            let destination = directory.appending(path: name)
             let existingUsable = isUsable(destination)
             var due = false
             if !force && existingUsable {
@@ -131,6 +129,22 @@ enum ClashGeodata {
                     && (modified.map { Date().timeIntervalSince($0) >= Double(interval) * 86400 } ?? true)
                 if !due { continue }
             }
+            let urls: [URL]
+            if name == geoIPDatabaseFileName {
+                urls = [httpsURL(database?.url) ?? defaultGeoIPDatabase]
+            } else {
+                let isIP = name == geoIPFileName
+                if let custom = httpsURL(isIP ? customIP : customSite) {
+                    urls = [custom]
+                } else {
+                    let endpoints = documentEndpoints ?? endpoints(from: yaml)
+                    documentEndpoints = endpoints
+                    let configured = isIP ? endpoints.geoIP : endpoints.geoSite
+                    urls = !configured.isEmpty ? configured
+                        : (isIP ? [mirrorGeoIP, defaultGeoIP] : [mirrorGeoSite, defaultGeoSite])
+                }
+            }
+            let source = Resource(name: name, urls: urls)
             try await install(destination: destination, canUseExistingOnFailure: !force && existingUsable && due) {
                 try await download(source)
             }
@@ -252,35 +266,27 @@ enum ClashGeodata {
         configuration.timeoutIntervalForRequest = requestTimeout
         configuration.timeoutIntervalForResource = resourceTimeout
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url)
+        request.setValue("LuckyClash/1.0", forHTTPHeaderField: "User-Agent")
+        // Certificate checks always apply here; the relaxed setting is only
+        // for subscription servers.
+        let transfer = StreamDownload(
+            limit: maximumBytes, originalURL: url, configuration: configuration, verifyCertificate: true
+        )
         do {
-            var request = URLRequest(url: url)
-            request.setValue("LuckyClash/1.0", forHTTPHeaderField: "User-Agent")
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  http.url?.scheme?.lowercased() == "https",
-                  response.expectedContentLength <= Int64(maximumBytes) else {
-                throw Failure.invalid(name)
+            let response = try await withTaskCancellationHandler {
+                try await transfer.run(request)
+            } onCancel: {
+                transfer.cancel()
             }
-            if http.mimeType?.lowercased().contains("html") == true {
-                throw Failure.invalid(name)
-            }
-            var data = Data()
-            if response.expectedContentLength > 0 {
-                data.reserveCapacity(min(Int(response.expectedContentLength), 1024 * 1024))
-            }
-            for try await byte in bytes {
-                guard data.count < maximumBytes else { throw Failure.invalid(name) }
-                data.append(byte)
-            }
-            guard data.count >= minimumBytes else { throw Failure.invalid(name) }
-            return data
+            guard response.headers["content-type"]?.lowercased().contains("html") != true,
+                  response.data.count >= minimumBytes else { throw Failure.invalid(name) }
+            return response.data
         } catch let failure as Failure {
             throw failure
         } catch {
             try Task.checkCancellation()
+            if let failure = error as? RemoteImport.Failure, failure != .network { throw Failure.invalid(name) }
             throw Failure.download(name)
         }
     }

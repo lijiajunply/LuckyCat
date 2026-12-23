@@ -140,16 +140,18 @@ struct ConfigurationOverridesView: View {
     }
 
     private func showYAML(_ profile: Profile) {
-        do {
-            let raw = try vpn.configurationText(for: profile)
-            let yaml = try ClashOverridePipeline.compose(
-                raw,
-                global: profileID == nil ? draft : (vpn.library.overrides ?? .empty),
-                profile: profileID == nil ? (profile.overrides ?? .empty) : draft
-            )
-            preview = ClashModeOverride.apply(vpn.library.trafficMode, to: yaml)
-            showPreview = true
-            error = nil
-        } catch { self.error = error.localizedDescription }
+        Task {
+            do {
+                guard let revision = profile.clashRevision else { throw PrototypeError.missingConfiguration }
+                preview = try await ConfigurationWorker.compose(
+                    profileID: profile.id, revision: revision,
+                    global: profileID == nil ? draft : (vpn.library.overrides ?? .empty),
+                    profile: profileID == nil ? (profile.overrides ?? .empty) : draft,
+                    mode: vpn.library.trafficMode
+                )
+                showPreview = true
+                error = nil
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }

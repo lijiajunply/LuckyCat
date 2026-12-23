@@ -133,10 +133,12 @@ struct MacContentView: View {
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.yaml, .json, .plainText]) { result in
             switch result {
             case .success(let url):
-                vpn.importFile(url)
-                showingPreview = vpn.hasStagedImport
-                if !showingPreview, let error = vpn.importError {
-                    vpn.showToast(error)
+                Task {
+                    await vpn.importFile(url)
+                    showingPreview = vpn.hasStagedImport
+                    if !showingPreview, let error = vpn.importError {
+                        vpn.showToast(error)
+                    }
                 }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
@@ -146,7 +148,7 @@ struct MacContentView: View {
         }
         .sheet(isPresented: $showingPaste, onDismiss: presentStagedPreview) {
             PasteConfiguration(name: $pendingImportName) { text in
-                vpn.stage(Data(text.utf8))
+                await vpn.stage(Data(text.utf8))
                 return vpn.imported.isEmpty ? vpn.importError : nil
             }.frame(minWidth: 600, minHeight: 430)
         }

@@ -57,7 +57,10 @@ struct ResourceManagementView: View {
                     Task {
                         defer { updating = false }
                         do {
-                            let yaml = try vpn.library.selectedProfile.map { try vpn.configurationText(for: $0) } ?? ""
+                            var yaml = ""
+                            if let profile = vpn.library.selectedProfile {
+                                yaml = try await vpn.configurationText(for: profile)
+                            }
                             try await ClashGeodata.ensure(yaml: yaml, force: true)
                             resources = try ClashGeodata.status()
                             vpn.showToast("资源已更新", isSuccess: true)

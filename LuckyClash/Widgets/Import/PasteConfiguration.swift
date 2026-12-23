@@ -5,7 +5,8 @@ struct PasteConfiguration: View {
     @Binding var name: String
     @State private var text = ""
     @State private var error: String?
-    let parse: (String) -> String?
+    @State private var parsing = false
+    let parse: (String) async -> String?
 
     var body: some View {
         NavigationStack {
@@ -27,14 +28,20 @@ struct PasteConfiguration: View {
                 if let error { Text(error).foregroundStyle(.orange) }
             }
             .navigationTitle("粘贴配置")
+            // The preview opens on dismissal, so the result has to be ready.
+            .interactiveDismissDisabled(parsing)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(parsing) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("预览") {
-                        error = parse(text)
-                        if error == nil { dismiss() }
+                        parsing = true
+                        Task {
+                            error = await parse(text)
+                            parsing = false
+                            if error == nil { dismiss() }
+                        }
                     }
-                    .disabled(text.isEmpty)
+                    .disabled(text.isEmpty || parsing)
                 }
             }
         }

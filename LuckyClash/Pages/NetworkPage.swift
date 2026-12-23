@@ -313,13 +313,19 @@ struct NetworkPage: View {
     // MARK: - Closed requests
 
     private var filteredRequests: [NetworkStore.ClosedRequest] {
+        Self.filter(pausedRequests ?? store.requests, search: search, sort: requestSort)
+    }
+
+    private static func filter(
+        _ requests: [NetworkStore.ClosedRequest], search: String, sort: RequestSort
+    ) -> [NetworkStore.ClosedRequest] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entries = (pausedRequests ?? store.requests).filter {
+        let entries = requests.filter {
             query.isEmpty || $0.connection.destinationName.localizedStandardContains(query)
                 || $0.connection.ruleSummary.localizedStandardContains(query)
                 || $0.connection.chains.joined(separator: " ").localizedStandardContains(query)
         }
-        switch requestSort {
+        switch sort {
         case .time: return entries.sorted { $0.closedAt > $1.closedAt }
         case .traffic:
             return entries.sorted {
@@ -330,12 +336,13 @@ struct NetworkPage: View {
         }
     }
 
-    private var requestsContent: some View {
-        Section("已关闭请求 \(filteredRequests.count)") {
-            if filteredRequests.isEmpty {
+    @ViewBuilder private var requestsContent: some View {
+        let requests = filteredRequests
+        Section("已关闭请求 \(requests.count)") {
+            if requests.isEmpty {
                 Text("暂无请求历史").foregroundStyle(.secondary)
             }
-            ForEach(filteredRequests) { request in
+            ForEach(requests) { request in
                 Button { selectedConnection = request.connection } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -357,8 +364,13 @@ struct NetworkPage: View {
         }
     }
 
-    private var requestsExport: String {
-        filteredRequests.map { request in
+    private var requestsExport: NetworkExport {
+        let requests = pausedRequests ?? store.requests, search = search, sort = requestSort
+        return NetworkExport { Self.exportText(Self.filter(requests, search: search, sort: sort)) }
+    }
+
+    private static func exportText(_ requests: [NetworkStore.ClosedRequest]) -> String {
+        requests.map { request in
             let connection = request.connection
             return [
                 request.closedAt.formatted(.iso8601),
@@ -366,7 +378,7 @@ struct NetworkPage: View {
                 connection.ruleSummary,
                 connection.chains.joined(separator: " → "),
                 request.inferredAfterReconnect ? "重连时发现结束（时间和流量可能不完整）" : "",
-                "↓ \(bytes(connection.download)) ↑ \(bytes(connection.upload))"
+                "↓ \(ImportSummary.bytes(connection.download)) ↑ \(ImportSummary.bytes(connection.upload))"
             ].joined(separator: "  ")
         }.joined(separator: "\n")
     }
@@ -374,9 +386,15 @@ struct NetworkPage: View {
     // MARK: - Logs
 
     private var filteredLogs: [ClashLogEntry] {
+        Self.filter(pausedLogs ?? store.logs, search: search, level: level, tag: logTag)
+    }
+
+    private static func filter(
+        _ logs: [ClashLogEntry], search: String, level: LevelFilter, tag: String
+    ) -> [ClashLogEntry] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return (pausedLogs ?? store.logs).filter { entry in
-            guard level.matches(entry.level), logTag.isEmpty || entry.tag == logTag else { return false }
+        return logs.filter { entry in
+            guard level.matches(entry.level), tag.isEmpty || entry.tag == tag else { return false }
             guard !query.isEmpty else { return true }
             return entry.payload.lowercased().contains(query)
                 || (entry.tag?.lowercased().contains(query) ?? false)
@@ -443,8 +461,13 @@ struct NetworkPage: View {
         }
     }
 
-    private var exportText: String {
-        filteredLogs.map { entry in
+    private var logsExport: NetworkExport {
+        let logs = pausedLogs ?? store.logs, search = search, level = level, tag = logTag
+        return NetworkExport { Self.exportText(Self.filter(logs, search: search, level: level, tag: tag)) }
+    }
+
+    private static func exportText(_ logs: [ClashLogEntry]) -> String {
+        logs.map { entry in
             let time = entry.date.formatted(date: .omitted, time: .standard)
             return "\(time) [\(entry.level.title)] \(entry.payload)"
         }
@@ -475,7 +498,7 @@ struct NetworkPage: View {
                         if pausedRequests == nil { pausedRequests = store.requests }
                         else { pausedRequests = nil }
                     }
-                    ShareLink(item: requestsExport) {
+                    ShareLink(item: requestsExport, preview: SharePreview("LuckyClash 请求历史")) {
                         Label("导出请求", systemImage: "square.and.arrow.up")
                     }.disabled(filteredRequests.isEmpty)
                     Button("清除请求", systemImage: "trash", role: .destructive) {
@@ -516,7 +539,7 @@ struct NetworkPage: View {
                             Text(item.title).tag(item)
                         }
                     }
-                    ShareLink(item: exportText) {
+                    ShareLink(item: logsExport, preview: SharePreview("LuckyClash 日志")) {
                         Label("导出日志", systemImage: "square.and.arrow.up")
                     }
                     .disabled(filteredLogs.isEmpty)

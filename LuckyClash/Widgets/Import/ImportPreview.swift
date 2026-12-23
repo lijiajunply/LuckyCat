@@ -3,6 +3,7 @@ import SwiftUI
 struct ImportPreview: View {
     @Environment(\.dismiss) private var dismiss
     let vpn: PrototypeVPN
+    @State private var saving = false
     @State var selectedNode: String
     @State private var name: String
 
@@ -98,15 +99,20 @@ struct ImportPreview: View {
                 if let error = vpn.importError { Text(error).foregroundStyle(.orange) }
             }
             .navigationTitle("导入预览")
+            .interactiveDismissDisabled(saving)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        if vpn.saveImport(named: resolvedName, selectedNode: selectedNode) {
-                            dismiss()
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            if await vpn.saveImport(named: resolvedName, selectedNode: selectedNode) {
+                                dismiss()
+                            }
                         }
                     }
-                    .disabled(vpn.imported.isEmpty && vpn.stagedEngine != .clash)
+                    .disabled(vpn.busy || (vpn.imported.isEmpty && vpn.stagedEngine != .clash))
                 }
             }
         }
