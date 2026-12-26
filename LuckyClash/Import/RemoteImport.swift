@@ -15,8 +15,7 @@ enum RemoteImport {
     nonisolated static let customUserAgentKey = "subscriptionCustomUserAgent"
     nonisolated static let verifyCertificateKey = "subscriptionVerifyCertificate"
 
-    nonisolated static var selectedUserAgent: String {
-        let defaults = UserDefaults.standard
+    nonisolated static func selectedUserAgent(in defaults: UserDefaults) -> String {
         switch defaults.string(forKey: userAgentModeKey) {
         case "meta": return compatibilityUserAgent
         case "custom":
@@ -69,45 +68,49 @@ enum RemoteImport {
         return url
     }
 
-    nonisolated static func fetch(_ url: URL, session: URLSession? = nil) async throws -> Data {
-        try await download(url, session: session).data
-    }
-
-    nonisolated static func download(_ url: URL, session: URLSession? = nil) async throws -> Response {
-        if let session {
-            return try await download(url) { request in
-                try await download(request, with: session)
-            }
-        }
-        return try await download(url, configuration: configuration)
+    nonisolated static func fetch(
+        _ url: URL, session: URLSession? = nil, defaults: UserDefaults = .standard
+    ) async throws -> Data {
+        try await download(url, session: session, defaults: defaults).data
     }
 
     nonisolated static func download(
-        _ url: URL, configuration: URLSessionConfiguration
+        _ url: URL, session: URLSession? = nil, defaults: UserDefaults = .standard
     ) async throws -> Response {
-        try await download(url) { request in
+        if let session {
+            return try await download(url, defaults: defaults) { request in
+                try await download(request, with: session)
+            }
+        }
+        return try await download(url, configuration: configuration, defaults: defaults)
+    }
+
+    nonisolated static func download(
+        _ url: URL, configuration: URLSessionConfiguration, defaults: UserDefaults = .standard
+    ) async throws -> Response {
+        try await download(url, defaults: defaults) { request in
             try await StreamDownload(
                 limit: maximumBytes, originalURL: url, configuration: configuration,
-                verifyCertificate: UserDefaults.standard.object(forKey: verifyCertificateKey) as? Bool ?? true
+                verifyCertificate: defaults.object(forKey: verifyCertificateKey) as? Bool ?? true
             ).run(request)
         }
     }
 
     nonisolated private static func download(
-        _ url: URL, send: (URLRequest) async throws -> Response
+        _ url: URL, defaults: UserDefaults, send: (URLRequest) async throws -> Response
     ) async throws -> Response {
         guard url.scheme?.lowercased() == "https", let host = url.host(), !host.isEmpty else {
             throw Failure.insecureScheme
         }
         var request = URLRequest(url: url, timeoutInterval: timeout)
-        let selected = selectedUserAgent
+        let selected = selectedUserAgent(in: defaults)
         request.setValue(selected, forHTTPHeaderField: "User-Agent")
         do {
             return try await send(request)
         } catch Failure.status(400) {
             // Preserve the compatibility retry for the default only.
             guard selected == userAgent,
-                  UserDefaults.standard.string(forKey: userAgentModeKey) != "custom" else { throw Failure.status(400) }
+                  defaults.string(forKey: userAgentModeKey) != "custom" else { throw Failure.status(400) }
             try Task.checkCancellation()
             request.setValue(compatibilityUserAgent, forHTTPHeaderField: "User-Agent")
             return try await send(request)

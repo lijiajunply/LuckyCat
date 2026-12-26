@@ -31,7 +31,7 @@ struct ProfileBackup: Codable {
     ]
     private static let legacyIgnoredPreferenceKeys: Set<String> = ["appLanguage"]
 
-    static func capture(_ library: ProfileLibrary) throws -> ProfileBackup {
+    static func capture(_ library: ProfileLibrary, defaults: UserDefaults = .standard) throws -> ProfileBackup {
         let entries = try library.profiles.map { profile -> ProfileData in
             if profile.resolvedEngine == .clash {
                 let revision = profile.clashRevision ?? profile.selectedNodeID
@@ -48,7 +48,7 @@ struct ProfileBackup: Codable {
         }
         var preferences: [String: Data] = [:]
         for key in preferenceKeys {
-            if let value = UserDefaults.standard.object(forKey: key) {
+            if let value = defaults.object(forKey: key) {
                 preferences[key] = try PropertyListSerialization.data(
                     fromPropertyList: ["value": value], format: .binary, options: 0
                 )

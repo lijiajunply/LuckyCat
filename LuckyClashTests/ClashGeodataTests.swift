@@ -30,15 +30,10 @@ import Testing
 
     /// The test host is the real app, so its files and settings stay untouched.
     private func withIsolatedStorage(_ body: (URL, UserDefaults) async throws -> Void) async throws {
-        let suite = "ClashGeodataTests-" + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: directory)
-        }
-        try await body(directory, defaults)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await body(directory, InMemoryDefaults())
     }
 
     @Test func bundledFilesMatchTheirManifestAndLoadInTheCore() throws {

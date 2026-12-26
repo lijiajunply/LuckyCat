@@ -395,13 +395,15 @@ final class PrototypeVPN {
         }
     }
 
-    func exportBackup(password: String) throws -> Data {
+    func exportBackup(password: String, defaults: UserDefaults = .standard) throws -> Data {
         guard libraryLoaded, !busy, !switchingProfile else { throw PrototypeError.profileStorage }
-        let payload = try JSONEncoder().encode(ProfileBackup.capture(library))
+        let payload = try JSONEncoder().encode(ProfileBackup.capture(library, defaults: defaults))
         return try BackupEncryption.seal(payload, password: password)
     }
 
-    func restoreBackup(_ data: Data, password: String) async throws {
+    func restoreBackup(
+        _ data: Data, password: String, defaults: UserDefaults = .standard
+    ) async throws {
         guard libraryLoaded, !busy, !switchingProfile, !isActive else {
             throw PrototypeError.activeConfiguration
         }
@@ -526,8 +528,8 @@ final class PrototypeVPN {
             #if os(macOS)
             if key == TunnelNetworkOptions.onDemand || key == TunnelNetworkOptions.excludedSSIDs { continue }
             #endif
-            if let value = preferences[key] { UserDefaults.standard.set(value, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
+            if let value = preferences[key] { defaults.set(value, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
         }
         record("备份已恢复")
     }
