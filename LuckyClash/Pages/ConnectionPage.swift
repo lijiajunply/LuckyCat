@@ -96,6 +96,9 @@ struct ConnectionPage: View {
                         }
                         .disabled(connectToggleDisabled)
                         .accessibilityIdentifier("connect-vpn")
+                        if let preparation = vpn.preparingGeodata {
+                            Button("取消准备 Geo 资源", role: .cancel) { preparation.cancel() }
+                        }
                         if vpn.issue == .permission {
                             if let message = vpn.message {
                                 Text(message)

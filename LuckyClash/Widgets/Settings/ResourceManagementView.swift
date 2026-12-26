@@ -8,7 +8,6 @@ struct ResourceManagementView: View {
     @AppStorage(ClashGeodata.geoSiteSourceKey) private var geoSiteSource = ""
     @AppStorage(ClashGeodata.updateIntervalKey) private var updateInterval = 0
     @State private var resources: [ClashGeodata.Status] = []
-    @State private var updating = false
 
     var body: some View {
         List {
@@ -45,38 +44,45 @@ struct ResourceManagementView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(resource.name)
                         if let size = resource.size, let modified = resource.modified {
-                            Text("\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) · \(modified.formatted(date: .abbreviated, time: .shortened))")
+                            Text("\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) · \(modified.formatted(date: .abbreviated, time: .shortened))\(resource.bundled == nil ? "" : " · 内置")")
+                                .font(.platformFootnote).foregroundStyle(.secondary)
+                        } else if let bundled = resource.bundled {
+                            Text("内置 · \(bundled.formatted(date: .abbreviated, time: .shortened))")
                                 .font(.platformFootnote).foregroundStyle(.secondary)
                         } else {
                             Text("尚未下载").font(.platformFootnote).foregroundStyle(.secondary)
                         }
                     }
                 }
-                Button {
-                    updating = true
-                    Task {
-                        defer { updating = false }
-                        do {
-                            var yaml = ""
-                            if let profile = vpn.library.selectedProfile {
-                                yaml = try await vpn.configurationText(for: profile)
-                            }
-                            try await ClashGeodata.ensure(yaml: yaml, force: true)
-                            resources = try ClashGeodata.status()
-                            vpn.showToast("资源已更新", isSuccess: true)
-                        } catch { vpn.showToast(error.localizedDescription) }
+                if let update = vpn.manualGeodataUpdate {
+                    ProgressView("正在更新资源…")
+                    Button("取消更新", role: .cancel) { update.cancel() }
+                } else {
+                    Button {
+                        vpn.manualGeodataUpdate = Task {
+                            defer { vpn.manualGeodataUpdate = nil }
+                            do {
+                                var yaml = ""
+                                if let profile = vpn.library.selectedProfile, profile.resolvedEngine == .clash {
+                                    yaml = try await vpn.effectiveConfiguration(for: profile)
+                                }
+                                try await ClashGeodata.ensure(yaml: yaml, force: true)
+                                vpn.showToast("资源已更新", isSuccess: true)
+                            } catch is CancellationError {
+                                return
+                            } catch { vpn.showToast(error.localizedDescription) }
+                        }
+                    } label: {
+                        Label("更新 Geo 资源", systemImage: "arrow.clockwise")
                     }
-                } label: {
-                    if updating { ProgressView("正在更新资源…") }
-                    else { Label("更新 Geo 资源", systemImage: "arrow.clockwise") }
+                    .disabled(vpn.busy || vpn.isActive)
                 }
-                .disabled(updating || vpn.busy || vpn.isActive)
             } footer: {
-                Text("自定义地址优先于配置中的地址。自动更新在连接前检查，更新失败时保留旧文件。")
+                Text("App 内置 GeoIP 和 GeoSite，首次连接无需下载。自定义地址优先于配置中的地址，无法下载时先使用内置文件。到期后在后台更新，更新失败时保留旧文件。")
             }
         }
         .navigationTitle("资源管理")
-        .task { reload() }
+        .task(id: vpn.manualGeodataUpdate != nil) { reload() }
     }
 
     private func reload() {

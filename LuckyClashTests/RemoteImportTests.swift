@@ -20,6 +20,30 @@ struct RemoteImportTests {
             == "https://example.com/config.yaml")
     }
 
+    @Test func cancelledBeforeStartDoesNotWaitForNetwork() async throws {
+        let url = try #require(URL(string: "https://example.com/geoip.dat"))
+        let transfer = StreamDownload(limit: 1024, originalURL: url,
+                                      configuration: streamingConfiguration(), verifyCertificate: true)
+        transfer.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await transfer.run(URLRequest(url: url))
+        }
+    }
+
+    @Test func cancellingActiveTransferWinsOverLateResponse() async throws {
+        let url = try #require(URL(string: "https://example.com/geoip.dat"))
+        let transfer = StreamDownload(limit: 1024, originalURL: url,
+                                      configuration: streamingConfiguration(), verifyCertificate: true)
+        StubURLProtocol.handler = { _ in
+            transfer.cancel()
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        defer { StubURLProtocol.handler = nil }
+        await #expect(throws: CancellationError.self) {
+            _ = try await transfer.run(URLRequest(url: url))
+        }
+    }
+
     @Test func streamingDownloadReturnsBodyAndHeaders() async throws {
         StubURLProtocol.handler = { request in
             (

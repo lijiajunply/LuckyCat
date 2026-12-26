@@ -29,6 +29,8 @@ final class PrototypeVPN {
     private(set) var busy = false
     private(set) var requestingConnection = false
     private(set) var connectionPreparation: String?
+    private(set) var preparingGeodata: Task<Void, Error>?
+    var manualGeodataUpdate: Task<Void, Never>?
     private(set) var imported: [ImportedNode] = []
     private(set) var importedRules: [RoutingRule] = []
     private(set) var importWarnings: [String] = []
@@ -1658,8 +1660,22 @@ final class PrototypeVPN {
                 let yaml = try await ConfigurationWorker.load(profileID: profile.id, revision: revision)
                 let requirements = await ConfigurationWorker.geodataRequirements(for: yaml)
                 if !requirements.isEmpty {
-                    connectionPreparation = "正在准备 GeoIP 数据…"
-                    try await ClashGeodata.ensure(yaml: yaml, requirements: requirements, allowAutomaticUpdate: true)
+                    connectionPreparation = "正在准备 Geo 资源…"
+                    let allowAutomaticUpdate = manualGeodataUpdate == nil
+                    let preparation = Task {
+                        try await ClashGeodata.ensure(
+                            yaml: yaml, requirements: requirements, allowAutomaticUpdate: allowAutomaticUpdate
+                        )
+                    }
+                    preparingGeodata = preparation
+                    defer { preparingGeodata = nil }
+                    try await withTaskCancellationHandler {
+                        try await preparation.value
+                        if preparation.isCancelled { throw CancellationError() }
+                        try Task.checkCancellation()
+                    } onCancel: {
+                        preparation.cancel()
+                    }
                     connectionPreparation = "正在准备连接…"
                 }
                 selected = try await saveClash(
@@ -1967,7 +1983,7 @@ final class PrototypeVPN {
         }
         do {
             let yaml = try await ConfigurationWorker.load(profileID: selection.profileID, revision: selection.revision)
-            try await ClashGeodata.ensure(yaml: yaml)
+            try await ClashGeodata.ensure(yaml: yaml, allowAutomaticUpdate: manualGeodataUpdate == nil)
         } catch {
             throw ReloadRejected(message: Self.describe(error))
         }
@@ -2131,6 +2147,7 @@ final class PrototypeVPN {
     }
 
     private func present(_ error: Error, inConnection: Bool = false) {
+        guard !Self.isCancellation(error) else { return }
         issue = Self.issue(for: error)
         if inConnection, issue == .permission, library.selectedProfile != nil {
             operationMessage = Self.describe(error)
@@ -2139,7 +2156,16 @@ final class PrototypeVPN {
         }
     }
 
+    // NetworkExtension can return the bridged NSError from another process.
+    private static func isCancellation(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        let cancellation = CancellationError() as NSError
+        return error is CancellationError ||
+            (nsError.domain == cancellation.domain && nsError.code == cancellation.code)
+    }
+
     static func issue(for error: Error) -> Issue? {
+        if isCancellation(error) { return nil }
         if error is ClashImport.Failure || error is ReloadRejected { return .configuration }
         if error is ClashLatencyFailure { return .remote }
         if error is ClashGeodata.Failure { return .remote }
@@ -2239,6 +2265,7 @@ final class PrototypeVPN {
     }
 
     private static func describe(_ error: Error) -> String {
+        if isCancellation(error) { return "操作已取消。" }
         let nsError = error as NSError
         if nsError.domain == PrototypeError.errorDomain,
            let prototype = PrototypeError(rawValue: nsError.code) {

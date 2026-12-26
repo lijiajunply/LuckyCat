@@ -179,31 +179,39 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
     func run(_ request: URLRequest) async throws -> RemoteImport.Response {
         try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            self.continuation = continuation
-            lock.unlock()
-
             let session = URLSession(
                 configuration: configuration, delegate: self, delegateQueue: nil
             )
-            lock.lock()
-            self.session = session
-            let cancelled = self.cancelled
-            lock.unlock()
             let task = session.dataTask(with: request)
+            lock.lock()
+            guard !cancelled else {
+                lock.unlock()
+                session.invalidateAndCancel()
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            self.continuation = continuation
+            self.session = session
+            lock.unlock()
             task.resume()
-            if cancelled { task.cancel() }
         }
     }
 
-    /// Ends the transfer; `run` then throws. Subscription imports do not use
-    /// this, so they still finish when their view goes away.
+    // Detach the continuation under the same lock as finish(). Cancellation
+    // must also complete a request that hasn't received a delegate callback.
     func cancel() {
         lock.lock()
         cancelled = true
         let session = self.session
+        let continuation = self.continuation
+        if continuation != nil {
+            finished = true
+            self.continuation = nil
+            self.session = nil
+        }
         lock.unlock()
         session?.invalidateAndCancel()
+        continuation?.resume(throwing: CancellationError())
     }
 
     func urlSession(

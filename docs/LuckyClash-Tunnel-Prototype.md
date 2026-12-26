@@ -118,7 +118,8 @@ xcodebuild test -scheme LuckyClash -destination 'platform=iOS Simulator,name=iPh
 - `ClashAdapter/Sources/ClashAdapter/PacketFlowBridge.swift` 在 `NEPacketTunnelFlow` 与内核读取的 socketpair 之间转发带四字节地址族头的 IP 包。
 - `ClashEngine` 负责 `ClashSetup`、`ClashNewService`、`startClassified`、运行时 `ClashSelectProxy`、网络路径监控与出站 socket 绑定。`openTun` 回调设置隧道地址、默认路由、内核提供的 DNS 接管地址与 MTU，然后返回 bridge 描述符。内核的 Unix socket 放在共享容器根目录，避免超过 Darwin 的 103 字节路径上限。
 - 流量通过 `ClashTrafficJSON` 的累计值上报。Clash 配置的策略组、域名规则、GEOIP、RULE-SET 与 Fake-IP 由内核执行；连接页不再显示 App 级分流选择。
-- 含 `GEOIP` / `GEOSITE` 规则的配置首次连接前，App 会把 `GeoIP.dat` 与 `GeoSite.dat` 下载到共享工作目录；导入配置统一设置 `geodata-mode: true`，避免扩展在隧道启动期间联网下载地理数据。
+- 含 `GEOIP` / `GEOSITE` 规则的配置首次连接前，App 会把内置的 `GeoIP.dat` 与 `GeoSite.dat` 解压到共享工作目录，无需联网；导入配置统一设置 `geodata-mode: true`，避免扩展在隧道启动期间联网下载地理数据。
+- 内置 Geo 文件来自 MetaCubeX/meta-rules-dat（GPL-3.0），以 LZMA 压缩存放在 `LuckyClash/Resources/Geodata/`，版本与校验和记录在 `Geodata.json`。发版前运行 `ClashPrototype/update-geodata.sh` 更新并提交。配置或设置指定了其他来源时，本地没有文件则先下载该来源，失败才使用内置文件；已在使用内置文件则直接连接，并在后台下载该来源，下次连接生效。`geoip.metadb` 不内置，仅在 `geodata-mode: false` 时需要。
 - 旧版 WireGuard YAML/JSON 继续由 `ConfigurationImport` 解析，随后转换为 Clash WireGuard 节点；已有旧配置在首次刷新或连接时迁移。扩展只链接 Clash 内核，不再链接 wireguard-go。
 - 验证：macOS 探针用 socketpair 启动内核并进入 `running`；模拟器单元与 UI 测试通过。真机 VPN 授权、NEPacketTunnelFlow 到远端的完整路径与扩展内存仍需在 iPhone 上复测。
 - 许可：Clash 内核与 Adapter 均为 GPL-3.0，外部分发前需核对 GPL、开源模式与 App Store 条款。
