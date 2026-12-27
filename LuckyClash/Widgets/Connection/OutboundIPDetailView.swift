@@ -74,7 +74,18 @@ struct OutboundIPDetailView: View {
             if let riskScore = report.riskScore {
                 LabeledContent("风险评分") {
                     Text("\(riskScore) / 100")
-                        .foregroundStyle(riskScore >= 80 ? .red : (riskScore >= 50 ? .orange : .green))
+                        .foregroundStyle(riskScore >= 60 ? .red : (riskScore > 20 ? .orange : .green))
+                }
+            }
+            if let abuse = report.companyAbuserScore ?? report.asnAbuserScore {
+                LabeledContent("网段污染") {
+                    let color: Color = switch report.networkAbuseLevel {
+                    case .veryHigh: .red
+                    case .high, .elevated: .orange
+                    default: .green
+                    }
+                    Text(abuse)
+                        .foregroundStyle(color)
                 }
             }
             LabeledContent("命中标记", value: report.flags.isEmpty ? "无" : report.flags.joined(separator: "、"))

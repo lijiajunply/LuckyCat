@@ -148,7 +148,8 @@ struct BanRiskAuditTests {
                 activeGroupType: "select",
                 hasFixedMember: true
             ),
-            localTimeZone: TimeZone(identifier: "America/Los_Angeles")!
+            localTimeZone: TimeZone(identifier: "America/Los_Angeles")!,
+            preferredLanguage: "en-US"
         )
 
         #expect(assessment.level == .low)
@@ -311,6 +312,63 @@ struct BanRiskAuditTests {
         #expect(assessment.findings.contains { $0.id == "anthropic-split-exit" && $0.severity == .critical })
         #expect(assessment.findings.contains { $0.id == "stun-leak" && $0.remediation == .blockSTUNLeak })
         #expect(assessment.findings.contains { $0.id == "dns-region-mismatch" })
+    }
+
+    @Test func detectsSubnetAbuseScoreWarpExitAndTightRiskScoreThreshold() throws {
+        let dirtySubnet = try OutboundIPSources.parseIpApiIs(Data("""
+        {"ip":"5.181.168.10","is_datacenter":true,"is_proxy":false,\
+        "company":{"name":"Example Hosting LLC","type":"hosting","abuser_score":"0.4883 (Very High)"},\
+        "asn":{"asn":99999,"org":"Example Hosting LLC","type":"hosting","abuser_score":"0.05 (High)"},\
+        "location":{"country":"United States","country_code":"US","timezone":"America/New_York"}}
+        """.utf8))
+        #expect(dirtySubnet.networkAbuseLevel == .veryHigh)
+        #expect(dirtySubnet.quality == .risky)
+
+        let ds = DualStackReport(
+            ipv4: .init(ip: "5.181.168.10", countryCode: "US", warp: "on", tls: "TLSv1.3"),
+            ipv6: nil,
+            checkedAt: .now
+        )
+        let assessment = BanRiskEvaluator.evaluate(
+            outbound: dirtySubnet,
+            recentCountries: ["US"],
+            dualStack: ds,
+            services: [:],
+            overrides: .empty,
+            tunnel: TunnelRiskSnapshot(ipv6Mode: "disabled", queryMode: "ipv4-only", bypassPrivate: false),
+            profile: nil,
+            localTimeZone: TimeZone(identifier: "America/New_York")!,
+            preferredLanguage: "zh-Hans-CN"
+        )
+        #expect(assessment.level == .high)
+        #expect(assessment.findings.contains { $0.id == "subnet-abuse" && $0.severity == .critical })
+        #expect(assessment.findings.contains { $0.id == "warp-exit" && $0.severity == .warning })
+        #expect(assessment.findings.contains { $0.id == "language-env" && $0.severity == .advisory })
+
+        // Risk score > 20 triggers warning (aligned with Scamalytics threshold).
+        let mediumScoreIP = OutboundIPReport(
+            ip: "73.12.34.57",
+            countryCode: "US",
+            country: "United States",
+            kind: .residential,
+            organization: "Comcast Cable",
+            asn: 7922,
+            riskScore: 28,
+            source: "ipquery.io",
+            checkedAt: .now
+        )
+        let scoreAssessment = BanRiskEvaluator.evaluate(
+            outbound: mediumScoreIP,
+            recentCountries: ["US"],
+            dualStack: nil,
+            services: [:],
+            overrides: .empty,
+            tunnel: TunnelRiskSnapshot(ipv6Mode: "disabled", queryMode: "ipv4-only", bypassPrivate: false),
+            profile: nil,
+            localTimeZone: TimeZone(identifier: "America/New_York")!,
+            preferredLanguage: "en-US"
+        )
+        #expect(scoreAssessment.findings.contains { $0.id == "ip-proxy-flag" && $0.severity == .warning })
     }
 
     @Test func filtersSubscriptionInfoNodesAndStripsGlobalPinning() {

@@ -332,7 +332,8 @@ nonisolated enum BanRiskEvaluator {
         overrides: ConfigurationOverrides,
         tunnel: TunnelRiskSnapshot,
         profile: ProfileRiskSnapshot?,
-        localTimeZone: TimeZone = .current
+        localTimeZone: TimeZone = .current,
+        preferredLanguage: String? = Locale.preferredLanguages.first
     ) -> BanRiskAssessment {
         var findings: [RiskFinding] = []
         var score = 0
@@ -350,22 +351,25 @@ nonisolated enum BanRiskEvaluator {
                 ))
             }
 
-            if outbound.isTor || outbound.isAbuser || (outbound.riskScore ?? 0) >= 80 {
+            if outbound.isTor || outbound.isAbuser || (outbound.riskScore ?? 0) >= 60 {
                 score += 40
                 let scoreText = outbound.riskScore.map { "（风险分 \($0)/100）" } ?? ""
                 findings.append(RiskFinding(
                     id: "ip-abuse",
                     title: "出口 IP 存在高危信誉标记",
-                    detail: "当前 IP 命中 \(outbound.flags.joined(separator: "、"))\(scoreText)，极易触发 Claude / ChatGPT 封号，建议更换更纯净的住宅或独享静态节点。",
+                    detail: "当前 IP 命中 \(outbound.flags.isEmpty ? "高风险分" : outbound.flags.joined(separator: "、"))\(scoreText)，极易触发 Claude / ChatGPT 封号，建议更换更纯净的住宅或独享静态节点。",
                     severity: .critical,
                     remediation: nil
                 ))
-            } else if outbound.isVPN || outbound.isProxy || (outbound.riskScore ?? 0) >= 50 {
+            } else if outbound.isVPN || outbound.isProxy || (outbound.riskScore ?? 0) > 20 {
                 score += 22
+                let scoreText = outbound.riskScore.map { "风险分 \($0)/100（高于安全阈值 20）" } ?? ""
+                let flagText = outbound.flags.joined(separator: "、")
+                let combined = [flagText, scoreText].filter { !$0.isEmpty }.joined(separator: "；")
                 findings.append(RiskFinding(
                     id: "ip-proxy-flag",
-                    title: "出口 IP 被识别为 VPN / 代理",
-                    detail: "命中标记：\(outbound.flags.isEmpty ? "高风险评分" : outbound.flags.joined(separator: "、"))。日常使用容易弹 Cloudflare 验证或被限流。",
+                    title: "出口 IP 风险偏高或被识别为 VPN / 代理",
+                    detail: "命中信号：\(combined)。日常使用容易弹 Cloudflare 验证或被限流。",
                     severity: .warning,
                     remediation: nil
                 ))
@@ -376,9 +380,9 @@ nonisolated enum BanRiskEvaluator {
                 findings.append(RiskFinding(
                     id: "ip-hosting",
                     title: isKnownCloud ? "出口属于常见云商机房段" : "出口为机房 IP",
-                    detail: "组织：\(outbound.organization ?? "未知")。共享机房 IP 较住宅 IP 更容易被 AI 平台风控，建议为 AI 服务锁定稳定且纯净的节点。",
+                    detail: "组织：\(outbound.organization ?? "未知")。共享机房 IP 较住宅 IP 更容易被 AI 平台风控，建议为 AI 服务使用更纯净的家宽/ISP 节点。",
                     severity: isKnownCloud ? .warning : .advisory,
-                    remediation: .pinAINodes
+                    remediation: nil
                 ))
             } else if outbound.kind == .residential || outbound.kind == .mobile || outbound.kind == .business {
                 findings.append(RiskFinding(
@@ -388,6 +392,42 @@ nonisolated enum BanRiskEvaluator {
                     severity: .safe,
                     remediation: nil
                 ))
+            }
+
+            // Subnet / ASN-level abuse contamination from ipapi.is
+            if let abuseLevel = outbound.networkAbuseLevel, abuseLevel >= .elevated {
+                let rawScore = outbound.companyAbuserScore ?? outbound.asnAbuserScore ?? abuseLevel.title
+                switch abuseLevel {
+                case .veryHigh:
+                    score += 32
+                    findings.append(RiskFinding(
+                        id: "subnet-abuse",
+                        title: "所属网段 / ASN 滥用污染极高",
+                        detail: "网段污染指标：\(rawScore)。即使单个 IP 尚未被拉黑，所在机房/ASN 已有大量滥用 IP，极易触发 Claude 连坐风控。",
+                        severity: .critical,
+                        remediation: nil
+                    ))
+                case .high:
+                    score += 18
+                    findings.append(RiskFinding(
+                        id: "subnet-abuse",
+                        title: "所属网段 / ASN 滥用比例偏高",
+                        detail: "网段污染指标：\(rawScore)。该网段存在较高比例的异常流量，建议使用更冷门或家宽 ISP 节点。",
+                        severity: .warning,
+                        remediation: nil
+                    ))
+                case .elevated:
+                    score += 8
+                    findings.append(RiskFinding(
+                        id: "subnet-abuse",
+                        title: "所属网段存在一定滥用记录",
+                        detail: "网段污染指标：\(rawScore)。整体仍可使用，但高敏注册或付费操作建议优先选用极低污染节点。",
+                        severity: .advisory,
+                        remediation: nil
+                    ))
+                case .low, .veryLow:
+                    break
+                }
             }
         }
 
@@ -461,6 +501,24 @@ nonisolated enum BanRiskEvaluator {
                     title: "DNS 解析器与出口地区不一致",
                     detail: "当前 DNS 解析器位于 \(resolver.geo)（\(resolver.ip)），而主出口为 \(outbound?.countryName ?? exitCountry)。属常见 Anycast 现象，但高敏场景建议尽量保持一致。",
                     severity: .advisory,
+                    remediation: nil
+                ))
+            }
+
+            // Detect shared Cloudflare WARP exits used by airports to unlock AI
+            let warpTraces = ([dualStack.ipv4, dualStack.ipv6] + Array(dualStack.domainExits.values))
+                .compactMap { $0 }
+                .filter {
+                    let value = $0.warp?.lowercased() ?? ""
+                    return value == "on" || value == "plus"
+                }
+            if !warpTraces.isEmpty {
+                score += 12
+                findings.append(RiskFinding(
+                    id: "warp-exit",
+                    title: "出口经由 Cloudflare WARP 转发",
+                    detail: "检测到当前节点底层套用了 Cloudflare WARP 共享出口。WARP IP 共享度较高，访问 Claude 时较容易频繁触发人机验证。",
+                    severity: .warning,
                     remediation: nil
                 ))
             }
@@ -592,7 +650,7 @@ nonisolated enum BanRiskEvaluator {
             ))
         }
 
-        // 7. Timezone mismatch advisory (read-only)
+        // 7. Timezone & language environment advisory (read-only)
         if let outbound, let exitTZName = outbound.timezone,
            let exitTZ = TimeZone(identifier: exitTZName) {
             let diffHours = abs(exitTZ.secondsFromGMT() - localTimeZone.secondsFromGMT()) / 3600
@@ -605,6 +663,19 @@ nonisolated enum BanRiskEvaluator {
                     remediation: nil
                 ))
             }
+        }
+        if let outbound,
+           let code = outbound.countryCode,
+           !["CN", "HK", "MO", "TW", "SG"].contains(code),
+           let lang = preferredLanguage?.lowercased(),
+           lang.hasPrefix("zh-hans") {
+            findings.append(RiskFinding(
+                id: "language-env",
+                title: "系统首选语言与出口地区存在差异",
+                detail: "本机首选语言为简体中文（\(preferredLanguage ?? "zh-Hans")），当前出口位于 \(outbound.countryName)（\(code)）。仅作参考提示，网页端高敏注册时可留意浏览器 Accept-Language 设置。",
+                severity: .advisory,
+                remediation: nil
+            ))
         }
 
         let clampedScore = min(max(score, 0), 100)

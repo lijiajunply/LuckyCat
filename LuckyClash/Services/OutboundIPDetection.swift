@@ -38,6 +38,28 @@ nonisolated struct OutboundIPReport: Equatable, Sendable {
         }
     }
 
+    nonisolated enum AbuseLevel: Int, Comparable, Equatable, Sendable {
+        case veryLow = 0
+        case low = 1
+        case elevated = 2
+        case high = 3
+        case veryHigh = 4
+
+        static func < (lhs: AbuseLevel, rhs: AbuseLevel) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+
+        var title: String {
+            switch self {
+            case .veryLow: "极低"
+            case .low: "较低"
+            case .elevated: "偏高"
+            case .high: "高"
+            case .veryHigh: "极高"
+            }
+        }
+    }
+
     var ip: String
     var countryCode: String?
     var country: String?
@@ -49,6 +71,9 @@ nonisolated struct OutboundIPReport: Equatable, Sendable {
     var isTor = false
     var isAbuser = false
     var riskScore: Int? = nil
+    var companyAbuserScore: String? = nil
+    var asnAbuserScore: String? = nil
+    var networkAbuseLevel: AbuseLevel? = nil
     var timezone: String? = nil
     var hasSecurityMetadata = true
     var source: String
@@ -59,10 +84,15 @@ nonisolated struct OutboundIPReport: Equatable, Sendable {
     }
 
     var quality: Quality {
-        if isTor || isAbuser || (riskScore ?? 0) >= 80 { return .risky }
+        if isTor || isAbuser || (riskScore ?? 0) >= 60 || networkAbuseLevel == .veryHigh {
+            return .risky
+        }
         switch kind {
-        case .residential, .mobile, .business: return .good
-        case .hosting, .unknown: return .normal
+        case .residential, .mobile, .business:
+            if (riskScore ?? 0) > 20 || networkAbuseLevel == .high { return .normal }
+            return .good
+        case .hosting, .unknown:
+            return .normal
         }
     }
 
@@ -448,6 +478,12 @@ nonisolated enum OutboundIPSources {
         let asnObj = object(json["asn"])
         let companyName = text(companyObj["name"]) ?? text(json["company"]) ?? text(asnObj["org"])
         let declaredType = text(companyObj["type"]) ?? text(asnObj["type"])
+        let companyAbuserScore = text(companyObj["abuser_score"])
+        let asnAbuserScore = text(asnObj["abuser_score"])
+        let abuseLevel = maxAbuseLevel(
+            parseAbuseLevel(companyAbuserScore),
+            parseAbuseLevel(asnAbuserScore)
+        )
         let isHosting = bool(json["is_datacenter"])
             || declaredType?.lowercased() == "hosting"
             || looksLikeHostingOrg(companyName)
@@ -470,6 +506,9 @@ nonisolated enum OutboundIPSources {
             isVPN: bool(json["is_vpn"]),
             isTor: bool(json["is_tor"]),
             isAbuser: bool(json["is_abuser"]),
+            companyAbuserScore: companyAbuserScore,
+            asnAbuserScore: asnAbuserScore,
+            networkAbuseLevel: abuseLevel,
             timezone: text(location["timezone"]),
             hasSecurityMetadata: hasRisk,
             source: "ipapi.is",
@@ -543,6 +582,38 @@ nonisolated enum OutboundIPSources {
               code.count == 2,
               code.allSatisfy(\.isLetter) else { return nil }
         return code
+    }
+
+    static func parseAbuseLevel(_ raw: String?) -> OutboundIPReport.AbuseLevel? {
+        guard let lower = raw?.lowercased(), !lower.isEmpty else { return nil }
+        if lower.contains("very high") { return .veryHigh }
+        if lower.contains("high") { return .high }
+        if lower.contains("elevated") { return .elevated }
+        if lower.contains("very low") { return .veryLow }
+        if lower.contains("low") { return .low }
+        let numberPart = lower.prefix { $0.isNumber || $0 == "." }
+        if let ratio = Double(numberPart) {
+            switch ratio {
+            case 0.20...: return .veryHigh
+            case 0.03...: return .high
+            case 0.0085...: return .elevated
+            case 0.0005...: return .low
+            default: return .veryLow
+            }
+        }
+        return nil
+    }
+
+    private static func maxAbuseLevel(
+        _ lhs: OutboundIPReport.AbuseLevel?,
+        _ rhs: OutboundIPReport.AbuseLevel?
+    ) -> OutboundIPReport.AbuseLevel? {
+        switch (lhs, rhs) {
+        case let (a?, b?): max(a, b)
+        case let (a?, nil): a
+        case let (nil, b?): b
+        case (nil, nil): nil
+        }
     }
 
     private static func bool(_ value: Any?) -> Bool {

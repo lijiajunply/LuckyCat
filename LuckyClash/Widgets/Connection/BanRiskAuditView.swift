@@ -5,6 +5,7 @@ import SwiftUI
 /// and macOS. Pairs live network/service probes with actionable Clash override
 /// & TUN knobs that reduce the risk of Claude/OpenAI/Gemini account flags.
 struct BanRiskAuditView: View {
+    @Environment(\.openURL) private var openURL
     let vpn: PrototypeVPN
     let detection: OutboundIPDetection
     let services: ServiceAvailability
@@ -93,6 +94,7 @@ struct BanRiskAuditView: View {
     var body: some View {
         PlatformGroupedContent {
             summarySection
+            claudeChecklistSection
             findingsSection
             aiServicesSection
             dualStackAndExitSection
@@ -100,6 +102,7 @@ struct BanRiskAuditView: View {
             if !staticNodes.isEmpty {
                 aiPinningSection
             }
+            externalVerificationSection
             generalServicesSection
         }
         #if !os(macOS)
@@ -230,6 +233,132 @@ struct BanRiskAuditView: View {
         }
     }
 
+    private var claudeChecklistSection: some View {
+        Section {
+            checklistRow(
+                title: "出口地区支持",
+                value: regionCheckSummary.value,
+                severity: regionCheckSummary.severity
+            )
+            checklistRow(
+                title: "IP 类型（住宅 / 机房）",
+                value: ipKindCheckSummary.value,
+                severity: ipKindCheckSummary.severity
+            )
+            checklistRow(
+                title: "VPN / 代理与滥用标记",
+                value: flagCheckSummary.value,
+                severity: flagCheckSummary.severity
+            )
+            checklistRow(
+                title: "风险分 / 网段污染",
+                value: abuseCheckSummary.value,
+                severity: abuseCheckSummary.severity
+            )
+            checklistRow(
+                title: "Claude 多域名出口一致",
+                value: splitExitCheckSummary.value,
+                severity: splitExitCheckSummary.severity
+            )
+            checklistRow(
+                title: "IPv6 / STUN 泄漏防护",
+                value: leakCheckSummary.value,
+                severity: leakCheckSummary.severity
+            )
+        } header: {
+            Text("Claude 核心维度自查")
+        } footer: {
+            Text("参考 ipjudge / cleanip / ipqc / Scamalytics 常见风控维度，帮助你快速判断是否需要更换节点。")
+        }
+    }
+
+    private func checklistRow(title: String, value: String, severity: RiskSeverity) -> some View {
+        HStack {
+            Image(systemName: severityIcon(severity))
+                .foregroundStyle(severityColor(severity))
+                .font(.platformCallout)
+            Text(title)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.platformCaption.weight(.medium))
+                .foregroundStyle(severity == .safe ? .green : severityColor(severity))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var regionCheckSummary: (value: String, severity: RiskSeverity) {
+        guard let report = detection.report else { return ("检测中", .advisory) }
+        guard let code = report.countryCode else { return ("未知", .advisory) }
+        if ServiceTarget.aiRestrictedRegions.contains(code) {
+            return ("\(report.countryName)（不支持）", .critical)
+        }
+        return ("\(report.countryName)（支持）", .safe)
+    }
+
+    private var ipKindCheckSummary: (value: String, severity: RiskSeverity) {
+        guard let report = detection.report else { return ("检测中", .advisory) }
+        switch report.kind {
+        case .residential, .mobile, .business:
+            return (report.kind.title, .safe)
+        case .hosting:
+            return ("机房 / Datacenter", .warning)
+        case .unknown:
+            return ("未明示", .advisory)
+        }
+    }
+
+    private var flagCheckSummary: (value: String, severity: RiskSeverity) {
+        guard let report = detection.report else { return ("检测中", .advisory) }
+        if report.isTor || report.isAbuser {
+            return (report.flags.joined(separator: " / "), .critical)
+        }
+        if report.isVPN || report.isProxy {
+            return (report.flags.joined(separator: " / "), .warning)
+        }
+        return ("无标记", .safe)
+    }
+
+    private var abuseCheckSummary: (value: String, severity: RiskSeverity) {
+        guard let report = detection.report else { return ("检测中", .advisory) }
+        if let score = report.riskScore {
+            if score >= 60 { return ("风险分 \(score)/100（高危）", .critical) }
+            if score > 20 { return ("风险分 \(score)/100（偏高）", .warning) }
+            return ("风险分 \(score)/100（低）", .safe)
+        }
+        if let level = report.networkAbuseLevel {
+            let sev: RiskSeverity = switch level {
+            case .veryHigh: .critical
+            case .high: .warning
+            case .elevated: .advisory
+            case .low, .veryLow: .safe
+            }
+            return ("网段污染：\(level.title)", sev)
+        }
+        return ("暂无评分", .advisory)
+    }
+
+    private var splitExitCheckSummary: (value: String, severity: RiskSeverity) {
+        guard let ds = dualStack.report else { return ("检测中", .advisory) }
+        if ds.hasAnthropicSplitExit {
+            return (ds.hasAnthropicRegionSplit ? "跨地区分裂" : "多出口分裂", .critical)
+        }
+        if ds.domainExits.isEmpty { return ("未获取", .advisory) }
+        return ("出口一致", .safe)
+    }
+
+    private var leakCheckSummary: (value: String, severity: RiskSeverity) {
+        guard let ds = dualStack.report else { return ("检测中", .advisory) }
+        let mainIP = detection.report?.ip ?? ds.ipv4?.ip
+        let stunLeaked = ds.domesticSTUN?.externalIP != nil && mainIP != nil && ds.domesticSTUN?.externalIP != mainIP
+        if ds.hasIPv6Leak || stunLeaked {
+            return (stunLeaked ? "STUN 泄漏" : "IPv6 泄漏", .critical)
+        }
+        if ds.hasRegionMismatch {
+            return ("IPv4/IPv6 不一致", .warning)
+        }
+        return ("未发现泄漏", .safe)
+    }
+
     private var findingsSection: some View {
         Section("风险诊断明细") {
             if assessment.findings.isEmpty {
@@ -304,6 +433,18 @@ struct BanRiskAuditView: View {
                 }
                 if let score = report.riskScore {
                     LabeledContent("IP 风险分", value: "\(score) / 100")
+                }
+                if let abuse = report.companyAbuserScore ?? report.asnAbuserScore {
+                    LabeledContent("网段污染") {
+                        let color: Color = switch report.networkAbuseLevel {
+                        case .veryHigh: .red
+                        case .high, .elevated: .orange
+                        default: .green
+                        }
+                        Text(abuse)
+                            .font(.platformCaption)
+                            .foregroundStyle(color)
+                    }
                 }
                 if !report.flags.isEmpty {
                     LabeledContent("信誉标记", value: report.flags.joined(separator: "、"))
@@ -516,6 +657,53 @@ struct BanRiskAuditView: View {
         } footer: {
             Text("锁定后，对应 AI 域名会固定走所选节点，不受主界面切换节点影响（因此 AI 出口 IP 可能与主出口 IP 不同）。如需随主节点切换，请保持「跟随默认分流」。已自动过滤自动测速组与剩余流量/到期提示等非真实节点。")
         }
+    }
+
+    private var externalVerificationSection: some View {
+        let currentIP = detection.report?.ip
+        return Section {
+            externalCheckButton("IPJudge（Claude 专项）", subtitle: "ipjudge.org/en/claude/", urlString: "https://ipjudge.org/en/claude/")
+            externalCheckButton("CleanIP（Claude 专项）", subtitle: "cleanip.io/en/claude", urlString: "https://cleanip.io/en/claude")
+            externalCheckButton("IPQC（Claude 专项）", subtitle: "ipqc.cc/en/claude", urlString: "https://ipqc.cc/en/claude")
+            externalCheckButton(
+                "Scamalytics（欺诈分）",
+                subtitle: currentIP.map { "scamalytics.com/ip/\($0)" } ?? "scamalytics.com",
+                urlString: currentIP.map { "https://scamalytics.com/ip/\($0)" } ?? "https://scamalytics.com"
+            )
+            externalCheckButton(
+                "IPinfo（归属与 ASN）",
+                subtitle: currentIP.map { "ipinfo.io/\($0)" } ?? "ipinfo.io",
+                urlString: currentIP.map { "https://ipinfo.io/\($0)" } ?? "https://ipinfo.io"
+            )
+            externalCheckButton("ipapi.is（网段污染）", subtitle: "ipapi.is", urlString: "https://ipapi.is")
+        } header: {
+            Text("权威网站交叉复核")
+        } footer: {
+            Text("将在浏览器中经当前 VPN 节点打开，可进一步交叉验证浏览器 WebRTC、TLS 指纹与 Scamalytics 欺诈分。")
+        }
+    }
+
+    private func externalCheckButton(_ title: String, subtitle: String, urlString: String) -> some View {
+        Button {
+            if let url = URL(string: urlString) {
+                openURL(url)
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.platformCaption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.right.square")
+                    .font(.platformCallout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private var generalServicesSection: some View {
