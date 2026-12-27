@@ -271,6 +271,10 @@ nonisolated final class ClashLatencyTester: @unchecked Sendable {
 
     // MARK: - Engine lifecycle
 
+    static func prepareSharedEngine() throws -> URL {
+        try prepareEngine()
+    }
+
     private static func prepareEngine() throws -> URL {
         let base = try engineDirectory()
         setupLock.lock()
@@ -301,12 +305,14 @@ nonisolated final class ClashLatencyTester: @unchecked Sendable {
         options.tempPath = temp.path
         #if os(macOS)
         options.runtimeProfile = ClashRuntimeProfileMacOSApplication
+        options.memoryLimit = PlatformEnvironment.memoryBudget
+        options.logMaxLines = 500
         #else
         options.runtimeProfile = ClashRuntimeProfileIOSPacketTunnel
+        options.logMaxLines = 20
         #endif
         options.timeZone = TimeZone.current.identifier
         options.systemDNSServerLines = ClashSystemResolverLines()
-        options.logMaxLines = 20
         options.startupPhaseLogPath = base.appending(path: "startup.log").path
         options.includeAllNetworks = false
         options.disablePersistentCache = false
@@ -330,13 +336,17 @@ nonisolated final class ClashLatencyTester: @unchecked Sendable {
         #if targetEnvironment(simulator)
         root = URL(fileURLWithPath: "/tmp/lc-latency-engine", isDirectory: true)
         #else
-        guard let container = try? PlatformEnvironment.sharedContainer() else {
-            throw ClashLatencyFailure.storage
+        if PlatformEnvironment.isTesting {
+            root = URL(fileURLWithPath: "/tmp/lc-lt-\(getpid())", isDirectory: true)
+        } else {
+            guard let container = try? PlatformEnvironment.sharedContainer() else {
+                throw ClashLatencyFailure.storage
+            }
+            // The core binds `clash.sock` directly below this path. The App Group
+            // container plus "/LatencyEngine" would exceed Darwin's 103-byte Unix
+            // socket limit, so keep the directory name as short as possible.
+            root = container.appending(path: "lt", directoryHint: .isDirectory)
         }
-        // The core binds `clash.sock` directly below this path. The App Group
-        // container plus "/LatencyEngine" would exceed Darwin's 103-byte Unix
-        // socket limit, so keep the directory name as short as possible.
-        root = container.appending(path: "lt", directoryHint: .isDirectory)
         #endif
         // Keep it well under Darwin's 103-byte Unix socket limit.
         do {

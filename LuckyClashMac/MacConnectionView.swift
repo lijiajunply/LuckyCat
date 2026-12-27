@@ -121,6 +121,12 @@ struct MacConnectionView: View {
                                 .font(.title3.weight(.semibold))
                             if vpn.isActive {
                                 MacPillBadge(text: vpn.library.trafficMode.title, color: statusColor)
+                                if vpn.tunEnabled {
+                                    MacPillBadge(text: "TUN", color: .blue)
+                                }
+                                if vpn.systemProxyApplied {
+                                    MacPillBadge(text: "系统代理 :\(vpn.proxyPort)", color: .teal)
+                                }
                             }
                         }
 
@@ -178,6 +184,31 @@ struct MacConnectionView: View {
                         .accessibilityLabel(VPNStatusText.status(vpn))
                         .accessibilityIdentifier("connect-vpn")
                     }
+                }
+
+                Divider()
+
+                HStack(spacing: 12) {
+                    proxyModeToggleTile(
+                        title: "TUN 模式",
+                        subtitle: vpn.isActive && vpn.tunEnabled
+                            ? "虚拟网卡已接管系统流量"
+                            : "通过虚拟网卡接管全部流量",
+                        symbol: "network.badge.shield.half.filled",
+                        tint: .blue,
+                        isOn: tunBinding,
+                        identifier: "toggle-tun"
+                    )
+                    proxyModeToggleTile(
+                        title: "系统代理",
+                        subtitle: vpn.systemProxyApplied
+                            ? "已指向 127.0.0.1:\(vpn.proxyPort)"
+                            : "HTTP / SOCKS 代理 (:\(vpn.proxyPort))",
+                        symbol: "globe",
+                        tint: .teal,
+                        isOn: systemProxyBinding,
+                        identifier: "toggle-system-proxy"
+                    )
                 }
 
                 Divider()
@@ -640,6 +671,69 @@ struct MacConnectionView: View {
             get: { vpn.library.trafficMode },
             set: { vpn.setMode($0) }
         )
+    }
+
+    private var tunBinding: Binding<Bool> {
+        Binding(
+            get: { vpn.tunEnabled },
+            set: { enabled in
+                Task { await vpn.setTunEnabled(enabled) }
+            }
+        )
+    }
+
+    private var systemProxyBinding: Binding<Bool> {
+        Binding(
+            get: { vpn.systemProxyEnabled },
+            set: { enabled in
+                Task { await vpn.setSystemProxyEnabled(enabled) }
+            }
+        )
+    }
+
+    private func proxyModeToggleTile(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        tint: Color,
+        isOn: Binding<Bool>,
+        identifier: String
+    ) -> some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill((isOn.wrappedValue ? tint : Color.secondary).opacity(0.14))
+                    .frame(width: 34, height: 34)
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isOn.wrappedValue ? tint : Color.secondary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .disabled(vpn.busy || vpn.switchingProfile)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier(identifier)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(MacSurface.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(isOn.wrappedValue ? tint.opacity(0.32) : Color.clear, lineWidth: 1)
+        }
     }
 
     private func currentStrategyText(_ profile: Profile) -> String {

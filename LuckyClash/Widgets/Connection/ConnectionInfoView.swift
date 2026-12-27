@@ -86,6 +86,13 @@ struct ConnectionInfoView: View {
     private var statusSection: some View {
         Section {
             LabeledContent("VPN", value: VPNStatusText.status(vpn))
+            #if os(macOS)
+            LabeledContent("代理模式", value: vpn.activeModeSummary)
+            if vpn.isActive {
+                LabeledContent("本地代理", value: "127.0.0.1:\(vpn.proxyPort)")
+                LabeledContent("系统代理", value: vpn.systemProxyApplied ? "已开启" : "未开启")
+            }
+            #endif
             if vpn.isActive {
                 LabeledContent("扩展", value: VPNStatusText.extensionStatus(vpn))
             }

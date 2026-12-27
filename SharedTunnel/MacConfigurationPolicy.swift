@@ -6,7 +6,7 @@ import Foundation
 /// The system process owns its runtime files. Imported configs cannot select a
 /// privileged listener or an arbitrary provider output path.
 nonisolated enum MacConfigurationPolicy {
-    static func prepare(_ yaml: String, resources: URL, runtime: URL) throws -> String {
+    static func prepare(_ yaml: String, resources: URL, runtime: URL, localProxyPort: Int? = nil) throws -> String {
         guard let json = ClashYamlToJSON(yaml, nil),
               var document = try JSONSerialization.jsonObject(with: Data(json.value.utf8)) as? [String: Any] else {
             throw PrototypeError.missingConfiguration
@@ -17,6 +17,13 @@ nonisolated enum MacConfigurationPolicy {
             document.removeValue(forKey: key)
         }
         document["allow-lan"] = false
+        if let localProxyPort {
+            guard (1024...65535).contains(localProxyPort) else {
+                throw PrototypeError.missingConfiguration
+            }
+            document["mixed-port"] = localProxyPort
+            document["bind-address"] = "127.0.0.1"
+        }
         if var dns = document["dns"] as? [String: Any] {
             dns.removeValue(forKey: "listen")
             document["dns"] = dns
@@ -46,7 +53,9 @@ nonisolated enum MacConfigurationPolicy {
             }
             document[kind] = entries
         }
-        return String(decoding: try JSONSerialization.data(withJSONObject: document, options: .sortedKeys), as: UTF8.self)
+        return String(decoding: try JSONSerialization.data(
+            withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes]
+        ), as: UTF8.self)
     }
 
     static func stageGeodata(from resources: URL, runtime: URL) throws {

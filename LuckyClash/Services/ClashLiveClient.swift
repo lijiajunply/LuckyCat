@@ -38,6 +38,9 @@ nonisolated final class ClashLiveClient: @unchecked Sendable {
     /// container, so there is no live channel there.
     static var socketPath: String? {
         #if os(macOS)
+        if let local = MacLocalClashEngine.shared.activeSocketPath {
+            return local
+        }
         return MacControlRelay.shared.socketPath()
         #elseif targetEnvironment(simulator)
         return nil

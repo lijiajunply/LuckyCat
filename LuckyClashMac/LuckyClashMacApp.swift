@@ -50,6 +50,17 @@ struct LuckyClashMacApp: App {
                     .keyboardShortcut("c", modifiers: [.command, .shift])
                     .disabled(services.vpn.busy || services.vpn.switchingProfile || services.vpn.library.selectedProfile == nil)
                 Divider()
+                Toggle("TUN 模式", isOn: Binding(
+                    get: { services.vpn.tunEnabled },
+                    set: { enabled in Task { await services.vpn.setTunEnabled(enabled) } }
+                ))
+                .disabled(services.vpn.busy || services.vpn.switchingProfile)
+                Toggle("系统代理", isOn: Binding(
+                    get: { services.vpn.systemProxyEnabled },
+                    set: { enabled in Task { await services.vpn.setSystemProxyEnabled(enabled) } }
+                ))
+                .disabled(services.vpn.busy || services.vpn.switchingProfile)
+                Divider()
                 Picker("分流模式", selection: Binding(
                     get: { services.vpn.library.trafficMode },
                     set: { services.vpn.setMode($0) }
@@ -75,8 +86,33 @@ struct LuckyClashMacApp: App {
                 Text("当前节点：\(node)")
             }
             Divider()
-            Button(services.vpn.isActive ? "断开 VPN" : "连接 VPN") { toggleVPN() }
+            Button(services.vpn.isActive ? "断开连接" : "连接") { toggleVPN() }
                 .disabled(services.vpn.busy || services.vpn.switchingProfile || services.vpn.library.selectedProfile == nil)
+            Divider()
+            Button {
+                Task { await services.vpn.setTunEnabled(!services.vpn.tunEnabled) }
+            } label: {
+                if services.vpn.tunEnabled {
+                    Label("TUN 模式", systemImage: "checkmark")
+                } else {
+                    Text("TUN 模式")
+                }
+            }
+            .disabled(services.vpn.busy || services.vpn.switchingProfile)
+            Button {
+                Task { await services.vpn.setSystemProxyEnabled(!services.vpn.systemProxyEnabled) }
+            } label: {
+                let label = services.vpn.systemProxyApplied
+                    ? "系统代理 (:\(services.vpn.proxyPort))"
+                    : "系统代理"
+                if services.vpn.systemProxyEnabled {
+                    Label(label, systemImage: "checkmark")
+                } else {
+                    Text(label)
+                }
+            }
+            .disabled(services.vpn.busy || services.vpn.switchingProfile)
+            Divider()
             Menu("分流模式：\(services.vpn.library.trafficMode.title)") {
                 ForEach(TrafficMode.allCases, id: \.self) { mode in
                     Button {

@@ -390,7 +390,10 @@ final class ClashEngine: NSObject, @unchecked Sendable {
         let resources = try sharedContainer().appending(path: "working", directoryHint: .isDirectory)
         let runtime = try MacTunnelSession.runtimeDirectory()
         try MacConfigurationPolicy.stageGeodata(from: resources, runtime: runtime)
-        return try MacConfigurationPolicy.prepare(text, resources: resources, runtime: runtime)
+        let settings = (provider.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
+        let configuredPort = settings?[TunnelNetworkOptions.macProxyPort] as? Int
+        let proxyPort = configuredPort.flatMap { (1024...65535).contains($0) ? $0 : nil }
+        return try MacConfigurationPolicy.prepare(text, resources: resources, runtime: runtime, localProxyPort: proxyPort)
     }
     #endif
 

@@ -111,13 +111,54 @@ final class PrototypeVPN {
     @ObservationIgnored private var trafficTask: Task<Void, Never>?
 
     @ObservationIgnored private let tunnel: any TunnelController
+    #if os(macOS)
+    private(set) var tunEnabled: Bool
+    private(set) var systemProxyEnabled: Bool
+    private(set) var proxyPort: Int
+    private(set) var systemProxyBypass: String
+    private(set) var systemProxyApplied = false
+    private(set) var isLocalCoreRunning = false
+    @ObservationIgnored private let systemProxy: MacSystemProxyService
+    @ObservationIgnored private let proxyDefaults: UserDefaults
 
+    var activeModeSummary: String {
+        switch (tunEnabled, systemProxyEnabled) {
+        case (true, true): "TUN + 系统代理"
+        case (true, false): "TUN"
+        case (false, true): "系统代理"
+        case (false, false): "本地代理"
+        }
+    }
+    #endif
+
+    #if os(macOS)
+    init(
+        tunnel: (any TunnelController)? = nil,
+        systemProxy: MacSystemProxyService? = nil,
+        proxyDefaults: UserDefaults = .standard
+    ) {
+        self.tunnel = tunnel ?? SystemTunnelController()
+        self.systemProxy = systemProxy ?? MacSystemProxyService.shared
+        self.proxyDefaults = proxyDefaults
+        self.tunEnabled = proxyDefaults.object(forKey: TunnelNetworkOptions.macTunEnabled) as? Bool ?? true
+        self.systemProxyEnabled = proxyDefaults.bool(forKey: TunnelNetworkOptions.macSystemProxyEnabled)
+        self.proxyPort = TunnelNetworkOptions.normalizedMacProxyPort(
+            proxyDefaults.integer(forKey: TunnelNetworkOptions.macProxyPort)
+        )
+        self.systemProxyBypass = proxyDefaults.string(forKey: TunnelNetworkOptions.macSystemProxyBypass)
+            ?? TunnelNetworkOptions.defaultMacSystemProxyBypass
+        let live = ClashLiveClient()
+        self.live = live
+        self.network = NetworkStore(live: live)
+    }
+    #else
     init(tunnel: (any TunnelController)? = nil) {
         self.tunnel = tunnel ?? SystemTunnelController()
         let live = ClashLiveClient()
         self.live = live
         self.network = NetworkStore(live: live)
     }
+    #endif
 
     var isActive: Bool {
         requestingConnection || stopRequest != nil || [.connecting, .connected, .reasserting, .disconnecting].contains(status)
@@ -1595,6 +1636,12 @@ final class PrototypeVPN {
         VPNWidgetStatus.disconnected.publish()
         #else
         guard !busy, !switchingProfile, !requestingConnection else { return }
+        #if os(macOS)
+        if isLocalCoreRunning {
+            extensionReady = MacLocalClashEngine.shared.isRunning
+            return
+        }
+        #endif
         busy = true
         defer { busy = false }
         do {
@@ -1606,6 +1653,11 @@ final class PrototypeVPN {
                 _ = try await migrateLegacy(selected, index: index, rewriteManager: true)
             }
             if status == .connected { queryExtensionStatus() }
+            #if os(macOS)
+            if !isActive, systemProxy.isApplied {
+                await clearSystemProxy()
+            }
+            #endif
         } catch {
             present(error)
         }
@@ -1638,6 +1690,12 @@ final class PrototypeVPN {
         diagnosticUnavailableRecorded = false
 
         do {
+            #if os(macOS)
+            if !tunEnabled {
+                try await connectLocalCore(requestedProfile)
+                return
+            }
+            #endif
             try await tunnel.prepare()
             let existing = try await loadManager()
             adopt(existing)
@@ -1735,6 +1793,13 @@ final class PrototypeVPN {
         busy = true
         Task {
             defer { busy = false }
+            #if os(macOS)
+            await clearSystemProxy()
+            if isLocalCoreRunning {
+                await stopLocalCore()
+                return
+            }
+            #endif
             do {
                 try await suspendOnDemand()
                 stopConnection()
@@ -1745,6 +1810,13 @@ final class PrototypeVPN {
 
     func disconnectForTermination(timeout: Duration = .seconds(15)) async throws {
         guard !busy, !switchingProfile else { throw ClashLiveFailure.unavailable }
+        #if os(macOS)
+        await clearSystemProxy()
+        if isLocalCoreRunning {
+            await stopLocalCore()
+            return
+        }
+        #endif
         try await suspendOnDemand()
         if let current = try await loadManager() { adopt(current) }
         if canStop { stopConnection() }
@@ -1832,6 +1904,9 @@ final class PrototypeVPN {
     }
 
     func updateStatus() async {
+        #if os(macOS)
+        if isLocalCoreRunning { return }
+        #endif
         guard let connection = manager?.connection else { return }
         let previous = status
         let current = connection.status
@@ -1843,6 +1918,9 @@ final class PrototypeVPN {
         if current == .disconnected || current == .invalid {
             #if os(macOS)
             MacControlRelay.shared.closeClients()
+            if systemProxyApplied || systemProxy.isApplied {
+                await clearSystemProxy()
+            }
             #endif
             reloadedProfileID = nil
             if !liveGroups.isEmpty { liveGroups = [:] }
@@ -1864,6 +1942,15 @@ final class PrototypeVPN {
                 issue = nil
                 diagnosticUnavailableRecorded = false
                 queryExtensionStatus()
+                #if os(macOS)
+                if systemProxyEnabled && !systemProxyApplied {
+                    do {
+                        try await applySystemProxy()
+                    } catch {
+                        present(error)
+                    }
+                }
+                #endif
             }
             diagnostics.importTunnelEvents()
         }
@@ -1888,6 +1975,15 @@ final class PrototypeVPN {
     }
 
     func freeTunnelMemory() {
+        #if os(macOS)
+        if isLocalCoreRunning, status == .connected {
+            Task {
+                await MacLocalClashEngine.shared.freeMemory()
+                self.showToast("已请求释放内存", isSuccess: true)
+            }
+            return
+        }
+        #endif
         guard let session = manager?.connection as? NETunnelProviderSession, status == .connected else { return }
         let request = TunnelMemoryMessage.Request(version: TunnelStatusMessage.version, id: UUID(), freeMemory: true)
         do {
@@ -1907,6 +2003,15 @@ final class PrototypeVPN {
     }
 
     private func queryExtensionStatus() {
+        #if os(macOS)
+        if isLocalCoreRunning {
+            extensionReady = MacLocalClashEngine.shared.isRunning
+            if let running = MacLocalClashEngine.shared.runningProfileID, !switchingProfile, !busy {
+                reloadedProfileID = running
+            }
+            return
+        }
+        #endif
         guard let session = manager?.connection as? NETunnelProviderSession else { return }
         let id = UUID()
         diagnosticRequest = id
@@ -1983,12 +2088,39 @@ final class PrototypeVPN {
         if selection.mode == .global, (selection.node ?? "").isEmpty {
             throw ReloadRejected(message: "全局模式需要选择一个代理节点。")
         }
+        let yaml: String
         do {
-            let yaml = try await ConfigurationWorker.load(profileID: selection.profileID, revision: selection.revision)
+            yaml = try await ConfigurationWorker.load(profileID: selection.profileID, revision: selection.revision)
             try await ClashGeodata.ensure(yaml: yaml, allowAutomaticUpdate: manualGeodataUpdate == nil)
         } catch {
             throw ReloadRejected(message: Self.describe(error))
         }
+        #if os(macOS)
+        if isLocalCoreRunning, status == .connected, canStop {
+            let reply = await MacLocalClashEngine.shared.reload(
+                configurationText: yaml,
+                selection: selection,
+                port: proxyPort
+            )
+            switch reply.outcome {
+            case .applied:
+                reloadedProfileID = profile.id
+                liveGroups = [:]
+                record("本地代理配置已热重载")
+                await refreshLiveGroups()
+                return true
+            case .rejected:
+                throw ReloadRejected(message: reply.message ?? "内核拒绝新配置。")
+            case .restart:
+                await stopLocalCore()
+                await connectSelectedProfile(profile)
+                guard isActive else {
+                    throw ClashLiveFailure.rejected(message ?? "重连失败，请手动连接。")
+                }
+                return true
+            }
+        }
+        #endif
         guard let session = manager?.connection as? NETunnelProviderSession,
               session.status == .connected, canStop else {
             return await persistRestartConfiguration(profile, node: node)
@@ -2135,6 +2267,7 @@ final class PrototypeVPN {
         try PlatformEnvironment.privateDirectory(root)
         configuration["macOwnerUID"] = NSNumber(value: getuid())
         configuration["macContainerPath"] = root.path
+        configuration[TunnelNetworkOptions.macProxyPort] = proxyPort
         #endif
         provider.providerConfiguration = configuration
         manager.protocolConfiguration = provider
@@ -2143,6 +2276,209 @@ final class PrototypeVPN {
         try await tunnel.save(manager)
         return manager
     }
+
+    #if os(macOS)
+    func setTunEnabled(_ enabled: Bool) async {
+        guard !busy, !switchingProfile, tunEnabled != enabled else { return }
+        let wasActive = isActive
+        let previous = tunEnabled
+        tunEnabled = enabled
+        proxyDefaults.set(enabled, forKey: TunnelNetworkOptions.macTunEnabled)
+        guard wasActive else { return }
+
+        busy = true
+        defer { busy = false }
+        beginRouteChange()
+        defer { finishRouteChange() }
+
+        if enabled {
+            // Local Core -> TUN System Extension
+            await clearSystemProxy()
+            if isLocalCoreRunning {
+                await stopLocalCore()
+            }
+            busy = false
+            await connectSelectedProfile()
+            busy = true
+            if !isActive {
+                tunEnabled = previous
+                proxyDefaults.set(previous, forKey: TunnelNetworkOptions.macTunEnabled)
+            }
+        } else {
+            // TUN System Extension -> Local Core
+            do {
+                try await suspendOnDemand()
+                if canStop { stopConnection() }
+                let deadline = ContinuousClock.now + .seconds(15)
+                while isActive, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(150))
+                    await updateStatus()
+                }
+                guard !isActive else {
+                    tunEnabled = previous
+                    proxyDefaults.set(previous, forKey: TunnelNetworkOptions.macTunEnabled)
+                    message = "关闭 TUN 超时，请手动断开后重试。"
+                    return
+                }
+                busy = false
+                await connectSelectedProfile()
+                busy = true
+            } catch {
+                tunEnabled = previous
+                proxyDefaults.set(previous, forKey: TunnelNetworkOptions.macTunEnabled)
+                present(error, inConnection: true)
+            }
+        }
+    }
+
+    func setSystemProxyEnabled(_ enabled: Bool) async {
+        guard !busy, !switchingProfile, systemProxyEnabled != enabled else { return }
+        systemProxyEnabled = enabled
+        proxyDefaults.set(enabled, forKey: TunnelNetworkOptions.macSystemProxyEnabled)
+        guard status == .connected else { return }
+        busy = true
+        defer { busy = false }
+        if enabled {
+            do {
+                try await applySystemProxy()
+                showToast("已开启系统代理（127.0.0.1:\(proxyPort)）", isSuccess: true)
+            } catch {
+                systemProxyEnabled = false
+                proxyDefaults.set(false, forKey: TunnelNetworkOptions.macSystemProxyEnabled)
+                present(error)
+            }
+        } else {
+            await clearSystemProxy()
+            showToast("已关闭系统代理", isSuccess: true)
+        }
+    }
+
+    func updateProxySettings(port: Int, bypass: String) async {
+        let normalizedPort = TunnelNetworkOptions.normalizedMacProxyPort(port)
+        let portChanged = normalizedPort != proxyPort
+        proxyPort = normalizedPort
+        systemProxyBypass = bypass
+        proxyDefaults.set(normalizedPort, forKey: TunnelNetworkOptions.macProxyPort)
+        proxyDefaults.set(bypass, forKey: TunnelNetworkOptions.macSystemProxyBypass)
+
+        guard status == .connected else { return }
+        if portChanged, isLocalCoreRunning, let profile = library.selectedProfile, let node = profile.selectedNode {
+            let selection = tunnelSelection(profile: profile, node: node)
+            if let yaml = try? await ConfigurationWorker.load(profileID: selection.profileID, revision: selection.revision) {
+                _ = await MacLocalClashEngine.shared.reload(
+                    configurationText: yaml,
+                    selection: selection,
+                    port: normalizedPort
+                )
+            }
+        }
+        if systemProxyEnabled {
+            do {
+                try await applySystemProxy()
+                showToast("系统代理设置已更新", isSuccess: true)
+            } catch {
+                present(error)
+            }
+        }
+    }
+
+    private func connectLocalCore(_ requestedProfile: Profile?) async throws {
+        guard let selectedProfile = requestedProfile ?? library.selectedProfile,
+              let index = library.profiles.firstIndex(where: { $0.id == selectedProfile.id }) else {
+            throw PrototypeError.missingConfiguration
+        }
+        var profile = selectedProfile
+        if profile.resolvedEngine == .wireGuard {
+            connectionPreparation = "正在迁移旧版 WireGuard 配置…"
+            profile = try await migrateLegacy(profile, index: index, rewriteManager: false)
+            connectionPreparation = "正在准备连接…"
+        }
+        guard let node = profile.selectedNode else {
+            throw PrototypeError.missingConfiguration
+        }
+        let revision = profile.effectiveRevision ?? profile.clashRevision ?? node.id
+        let yaml = try await ConfigurationWorker.load(profileID: profile.id, revision: revision)
+        let requirements = await ConfigurationWorker.geodataRequirements(for: yaml)
+        if !requirements.isEmpty {
+            connectionPreparation = "正在准备 Geo 资源…"
+            let allowAutomaticUpdate = manualGeodataUpdate == nil
+            let preparation = Task {
+                try await ClashGeodata.ensure(
+                    yaml: yaml, requirements: requirements, allowAutomaticUpdate: allowAutomaticUpdate
+                )
+            }
+            preparingGeodata = preparation
+            defer { preparingGeodata = nil }
+            try await withTaskCancellationHandler {
+                try await preparation.value
+                if preparation.isCancelled { throw CancellationError() }
+                try Task.checkCancellation()
+            } onCancel: {
+                preparation.cancel()
+            }
+            connectionPreparation = "正在准备连接…"
+        }
+
+        let port = TunnelNetworkOptions.normalizedMacProxyPort(proxyPort)
+        connectionPreparation = "正在启动本地代理内核…"
+        try await MacLocalClashEngine.shared.start(
+            configurationText: yaml,
+            profileID: profile.id,
+            groupSelections: profile.groupSelections,
+            selectedNode: profile.globalTarget,
+            mode: library.trafficMode,
+            port: port
+        )
+
+        isLocalCoreRunning = true
+        reloadedProfileID = profile.id
+        extensionReady = true
+        statusChangedAt = UUID()
+        status = .connected
+        publishWidgetStatus()
+        syncTrafficPolling()
+        syncNetworkMonitoring()
+        record("已启动本地代理内核（端口 \(port)）")
+
+        if systemProxyEnabled {
+            do {
+                try await applySystemProxy()
+            } catch {
+                present(error)
+            }
+        }
+        await refreshLiveGroups()
+    }
+
+    private func stopLocalCore() async {
+        await MacLocalClashEngine.shared.stop()
+        isLocalCoreRunning = false
+        reloadedProfileID = nil
+        liveGroups = [:]
+        liveGroupsProfileID = nil
+        extensionReady = nil
+        statusChangedAt = UUID()
+        status = .disconnected
+        publishWidgetStatus()
+        syncTrafficPolling()
+        syncNetworkMonitoring()
+        record("已停止本地代理内核")
+    }
+
+    private func applySystemProxy() async throws {
+        let domains = TunnelNetworkOptions.parsedBypassDomains(systemProxyBypass)
+        try await systemProxy.enable(port: proxyPort, bypassDomains: domains)
+        systemProxyApplied = true
+        record("已开启系统代理（127.0.0.1:\(proxyPort)）")
+    }
+
+    private func clearSystemProxy() async {
+        guard systemProxyApplied || systemProxy.isApplied else { return }
+        await systemProxy.disableBestEffort()
+        systemProxyApplied = false
+        record("已关闭系统代理")
+    }
+    #endif
 
     private func record(_ event: String) {
         diagnostics.append(event)

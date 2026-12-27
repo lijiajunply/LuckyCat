@@ -12,6 +12,10 @@ struct AdvancedNetworkView: View {
     @AppStorage(TunnelNetworkOptions.excludedSSIDs) private var excludedSSIDs = ""
     @State private var applying = false
     @State private var message: String?
+    #if os(macOS)
+    @State private var proxyPort = TunnelNetworkOptions.defaultMacProxyPort
+    @State private var proxyBypass = TunnelNetworkOptions.defaultMacSystemProxyBypass
+    #endif
 
     var body: some View {
         Form {
@@ -71,11 +75,42 @@ struct AdvancedNetworkView: View {
                 Text("连接信任的 Wi-Fi 时断开 VPN，其他网络自动连接。")
             }
             #else
+            Section("系统代理") {
+                TextField("本地混合端口 (HTTP / SOCKS)", value: $proxyPort, format: .number.grouping(.never))
+                if !(1024...65535).contains(proxyPort) {
+                    Text("端口范围需在 1024–65535 之间。")
+                        .font(.platformFootnote).foregroundStyle(.red)
+                }
+                TextField("忽略列表（每行一个域名或网段）", text: $proxyBypass, axis: .vertical)
+                    .lineLimit(4...8)
+                    .autocorrectionDisabled()
+                HStack {
+                    Button("应用代理设置") {
+                        applying = true
+                        Task {
+                            defer { applying = false }
+                            await vpn.updateProxySettings(port: proxyPort, bypass: proxyBypass)
+                            message = "代理设置已保存"
+                        }
+                    }
+                    .disabled(applying || !(1024...65535).contains(proxyPort))
+                    Button("恢复默认忽略列表") {
+                        proxyBypass = TunnelNetworkOptions.defaultMacSystemProxyBypass
+                    }
+                    .disabled(applying)
+                }
+            }
             Section { Text("macOS 按需连接将在完成平台验收后开放。") }
             #endif
             if let message { Text(message).foregroundStyle(.secondary) }
         }
         .platformGroupedForm()
         .navigationTitle("高级网络")
+        #if os(macOS)
+        .onAppear {
+            proxyPort = vpn.proxyPort
+            proxyBypass = vpn.systemProxyBypass
+        }
+        #endif
     }
 }
