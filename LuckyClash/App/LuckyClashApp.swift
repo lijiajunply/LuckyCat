@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct LuckyClashApp: App {
     @MainActor static let vpn = PrototypeVPN()
+    @MainActor static let aiControl = AIControlService(vpn: vpn)
     @AppStorage(AppAppearance.modeKey) private var appearance = "system"
     @AppStorage(AppAppearance.accentKey) private var accentHex = AppAppearance.defaultAccent
 

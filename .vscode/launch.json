@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:LuckyCat}/LuckyClashMCP",
+            "name": "Debug luckyclash-mcp (LuckyClashMCP)",
+            "target": "luckyclash-mcp",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug luckyclash-mcp (LuckyClashMCP)"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:LuckyCat}/LuckyClashMCP",
+            "name": "Release luckyclash-mcp (LuckyClashMCP)",
+            "target": "luckyclash-mcp",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release luckyclash-mcp (LuckyClashMCP)"
+        }
+    ]
+}

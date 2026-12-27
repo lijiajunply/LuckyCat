@@ -4,8 +4,14 @@ import Observation
 
 @MainActor @Observable
 final class AppServices {
+    static weak var current: AppServices?
     let systemExtension: MacSystemExtensionService
     let vpn: PrototypeVPN
+    let aiControl: AIControlService
+    @ObservationIgnored private var aiServer: MacAIControlServer?
+    private(set) var aiServerRunning = false
+    private(set) var aiServerError: String?
+    var aiSocketPath: String { MacAIControlAuth.defaultSocketPath }
     private var observers: [NSObjectProtocol] = []
     private var started = false
     private var subscriptionUpdateTask: Task<Void, Never>?
@@ -14,11 +20,19 @@ final class AppServices {
     init() {
         let service = MacSystemExtensionService()
         systemExtension = service
+        let vpnInstance: PrototypeVPN
         if PlatformEnvironment.isTesting {
-            vpn = PrototypeVPN(tunnel: PreviewTunnelController())
+            vpnInstance = PrototypeVPN(tunnel: PreviewTunnelController())
         } else {
-            vpn = PrototypeVPN(tunnel: SystemTunnelController(preparation: { try await service.activate() }))
+            vpnInstance = PrototypeVPN(tunnel: SystemTunnelController(preparation: { try await service.activate() }))
         }
+        vpn = vpnInstance
+        let control = AIControlService(vpn: vpnInstance)
+        control.confirmationHandler = { request in
+            await MacAIConfirmationPresenter.confirm(request)
+        }
+        aiControl = control
+        AppServices.current = self
     }
 
     func start() async {
@@ -54,12 +68,43 @@ final class AppServices {
         }
         await vpn.refresh()
         await vpn.updateDueProfiles()
+        syncAIControlServer()
         subscriptionUpdateTask = Task { [vpn] in
             await vpn.monitorSubscriptionUpdates()
         }
     }
 
-    isolated deinit { subscriptionUpdateTask?.cancel() }
+    isolated deinit {
+        subscriptionUpdateTask?.cancel()
+        aiServer?.stop()
+    }
+
+    func syncAIControlServer() {
+        guard !PlatformEnvironment.isTesting else { return }
+        if aiControl.policy.isMCPEnabled {
+            if aiServer == nil {
+                let control = aiControl
+                aiServer = MacAIControlServer(
+                    socketPath: aiSocketPath,
+                    tokenProvider: { MacAIControlAuth.loadOrCreateToken() },
+                    listToolsHandler: { await MainActor.run { control.availableTools } },
+                    executeHandler: { request in await control.execute(request) }
+                )
+            }
+            do {
+                try aiServer?.start()
+                aiServerRunning = aiServer?.isRunning ?? false
+                aiServerError = nil
+            } catch {
+                aiServerRunning = false
+                aiServerError = error.localizedDescription
+            }
+        } else {
+            aiServer?.stop()
+            aiServerRunning = false
+            aiServerError = nil
+        }
+    }
 
     func windowVisibility(_ visible: Bool) {
         if visible { vpn.setNetworkObservationEnabled(true) }
@@ -74,6 +119,8 @@ final class AppServices {
     }
 
     func prepareToQuit() async -> Bool {
+        aiServer?.stop()
+        aiServerRunning = false
         do {
             try await vpn.disconnectForTermination()
             return true

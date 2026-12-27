@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 struct MacContentView: View {
     enum Page: String, Hashable, CaseIterable, Identifiable {
-        case connection, profiles, network, settings, appearance, subscriptions, resources, advanced, overrides, diagnostics
+        case connection, profiles, network, settings, appearance, subscriptions, resources, advanced, overrides, aiControl, diagnostics
 
         var id: Self { self }
         var title: String {
@@ -19,6 +19,7 @@ struct MacContentView: View {
             case .resources: "资源管理"
             case .advanced: "高级网络"
             case .overrides: "全局覆写"
+            case .aiControl: "AI 调控"
             case .diagnostics: "本地诊断"
             }
         }
@@ -33,6 +34,7 @@ struct MacContentView: View {
             case .resources: "externaldrive.fill"
             case .advanced: "network"
             case .overrides: "slider.horizontal.3"
+            case .aiControl: "sparkles"
             case .diagnostics: "stethoscope"
             }
         }
@@ -47,6 +49,7 @@ struct MacContentView: View {
             case .resources: .brown
             case .advanced: .blue
             case .overrides: .gray
+            case .aiControl: .teal
             case .diagnostics: .pink
             }
         }
@@ -212,7 +215,7 @@ struct MacContentView: View {
             }
             sidebarSection("", pages: [.connection, .profiles, .network])
             sidebarSection("设置", pages: [.settings, .appearance, .subscriptions, .resources])
-            sidebarSection("高级", pages: [.advanced, .overrides, .diagnostics])
+            sidebarSection("高级", pages: [.advanced, .overrides, .aiControl, .diagnostics])
         }
         .listStyle(.sidebar)
         .font(.system(size: 13))
@@ -266,6 +269,7 @@ struct MacContentView: View {
         case .resources: ResourceManagementView(vpn: vpn)
         case .advanced: AdvancedNetworkView(vpn: vpn)
         case .overrides: ConfigurationOverridesView(vpn: vpn)
+        case .aiControl: MacAIControlSettingsView(services: services)
         case .diagnostics: DiagnosticsView(log: vpn.diagnostics)
         default: EmptyView()
         }
