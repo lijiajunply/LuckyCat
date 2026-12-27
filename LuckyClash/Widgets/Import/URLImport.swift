@@ -39,6 +39,7 @@ struct URLImport: View {
                     }
                 }
             }
+            .platformSheetForm()
             .navigationTitle("从 URL 导入")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -61,7 +61,7 @@ struct ConnectionInfoView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            PlatformGroupedContent {
                 statusSection
                 if let profile {
                     profileSection(profile)
@@ -80,8 +80,7 @@ struct ConnectionInfoView: View {
             }
         }
         .toast(vpn.toast)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .platformPresentationSheet()
     }
 
     private var statusSection: some View {

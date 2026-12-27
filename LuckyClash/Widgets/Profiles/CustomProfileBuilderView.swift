@@ -147,6 +147,7 @@ struct CustomProfileBuilderView: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
+        .platformGroupedForm()
         .navigationTitle("自定义配置")
         .toolbar {
             #if !os(macOS)

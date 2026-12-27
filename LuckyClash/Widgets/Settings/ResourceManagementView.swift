@@ -10,7 +10,7 @@ struct ResourceManagementView: View {
     @State private var resources: [ClashGeodata.Status] = []
 
     var body: some View {
-        List {
+        PlatformGroupedContent {
             Section {
                 Toggle("切换节点时关闭已有连接", isOn: $closeConnectionsOnNodeSwitch)
 

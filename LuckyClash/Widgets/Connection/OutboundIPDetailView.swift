@@ -10,7 +10,7 @@ struct OutboundIPDetailView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            PlatformGroupedContent {
                 if let report = detection.report {
                     basics(report)
                     network(report)
@@ -56,8 +56,7 @@ struct OutboundIPDetailView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .platformPresentationSheet()
     }
 
     private func basics(_ report: OutboundIPReport) -> some View {

@@ -4,7 +4,7 @@ struct ProfileCompatibility: View {
     let profile: Profile
 
     var body: some View {
-        List {
+        PlatformGroupedContent {
             if profile.nodes.isEmpty {
                 Text("该配置没有本地节点，节点由 proxy-providers 在连接时加载。")
                     .foregroundStyle(.secondary)

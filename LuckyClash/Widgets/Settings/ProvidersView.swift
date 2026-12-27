@@ -8,7 +8,7 @@ struct ProvidersView: View {
     @State private var error: String?
 
     var body: some View {
-        List {
+        PlatformGroupedContent {
             if vpn.status != .connected {
                 ContentUnavailableView("连接后查看 Providers", systemImage: "square.stack.3d.up")
             } else {

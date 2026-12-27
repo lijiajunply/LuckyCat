@@ -10,7 +10,7 @@ struct ClashGroupDetailView: View {
     }
 
     var body: some View {
-        List {
+        PlatformGroupedContent {
             if let profile {
                 Section {
                     LabeledContent("类型", value: group.type)

@@ -6,7 +6,7 @@ struct SubscriptionManagementView: View {
     private var subscriptions: [Profile] { vpn.library.profiles.filter { $0.sourceURL != nil } }
 
     var body: some View {
-        List {
+        PlatformGroupedContent {
             Section {
                 if subscriptions.isEmpty {
                     Text("暂无订阅配置").foregroundStyle(.secondary)

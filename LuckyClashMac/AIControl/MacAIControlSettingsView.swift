@@ -165,7 +165,7 @@ struct MacAIControlSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .platformGroupedForm()
         .navigationTitle("AI 调控")
     }
 

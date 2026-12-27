@@ -6,7 +6,7 @@ struct DiagnosticsView: View {
     @State private var showingClear = false
 
     var body: some View {
-        List {
+        PlatformGroupedContent {
             if log.records.isEmpty {
                 Text("暂无诊断记录。").foregroundStyle(.secondary)
             } else {

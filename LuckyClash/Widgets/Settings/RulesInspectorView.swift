@@ -25,7 +25,7 @@ struct RulesInspectorView: View {
     }
 
     var body: some View {
-        List {
+        PlatformGroupedContent {
             Section("模拟匹配") {
                 TextField("域名或 IP", text: $target)
                     .platformAutocapitalization(.never).autocorrectionDisabled()

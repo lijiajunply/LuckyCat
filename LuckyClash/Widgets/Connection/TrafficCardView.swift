@@ -39,9 +39,20 @@ struct TrafficCardView: View {
         }
         .padding(16)
         .background {
+            #if os(macOS)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+            #else
             RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .fill(.background)
+            #endif
         }
+        #if os(macOS)
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+        }
+        #endif
         .accessibilityIdentifier("traffic-card")
         .onChange(of: proxyOnly) { _, _ in network.resetRateHistory() }
         .alert("无法切换统计范围", isPresented: Binding(

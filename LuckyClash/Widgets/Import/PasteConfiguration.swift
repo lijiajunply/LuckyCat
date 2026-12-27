@@ -27,6 +27,7 @@ struct PasteConfiguration: View {
                     .accessibilityLabel("配置内容")
                 if let error { Text(error).foregroundStyle(.orange) }
             }
+            .platformSheetForm()
             .navigationTitle("粘贴配置")
             // The preview opens on dismissal, so the result has to be ready.
             .interactiveDismissDisabled(parsing)

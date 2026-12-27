@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 struct MacContentView: View {
     enum Page: String, Hashable, CaseIterable, Identifiable {
-        case connection, profiles, network, settings, appearance, subscriptions, resources, advanced, overrides, aiControl, diagnostics
+        case connection, profiles, network, overrides, aiControl, settings
 
         var id: Self { self }
         var title: String {
@@ -13,44 +13,19 @@ struct MacContentView: View {
             case .connection: "连接"
             case .profiles: "配置"
             case .network: "网络"
-            case .settings: "通用"
-            case .appearance: "外观"
-            case .subscriptions: "订阅管理"
-            case .resources: "资源管理"
-            case .advanced: "高级网络"
             case .overrides: "全局覆写"
             case .aiControl: "AI 调控"
-            case .diagnostics: "本地诊断"
+            case .settings: "设置"
             }
         }
         var symbol: String {
             switch self {
-            case .connection: "bolt.shield.fill"
-            case .profiles: "folder.fill"
+            case .connection: "bolt.shield"
+            case .profiles: "folder"
             case .network: "waveform.path.ecg"
-            case .settings: "gearshape"
-            case .appearance: "paintpalette.fill"
-            case .subscriptions: "arrow.triangle.2.circlepath"
-            case .resources: "externaldrive.fill"
-            case .advanced: "network"
             case .overrides: "slider.horizontal.3"
             case .aiControl: "sparkles"
-            case .diagnostics: "stethoscope"
-            }
-        }
-        var color: Color {
-            switch self {
-            case .connection: .green
-            case .profiles: .blue
-            case .network: .purple
-            case .settings: .gray
-            case .appearance: .indigo
-            case .subscriptions: .orange
-            case .resources: .brown
-            case .advanced: .blue
-            case .overrides: .gray
-            case .aiControl: .teal
-            case .diagnostics: .pink
+            case .settings: "gearshape"
             }
         }
     }
@@ -58,7 +33,6 @@ struct MacContentView: View {
     let services: AppServices
     @State private var vpn: PrototypeVPN
     @State private var page: Page
-    @State private var sidebarSearch = ""
     @State private var showingImporter = false
     @State private var showingPaste = false
     @State private var showingURLImport = false
@@ -79,59 +53,15 @@ struct MacContentView: View {
             sidebar
         } detail: {
             VStack(spacing: 0) {
-                if services.systemExtension.state != .ready {
-                    HStack {
-                        Image(systemName: "network.badge.shield.half.filled")
-                        Text(services.systemExtension.state.message).font(.platformCallout)
-                        Spacer()
-                        if services.systemExtension.state == .activating || services.systemExtension.state == .awaitingApproval {
-                            Button("取消等待") { services.systemExtension.cancelWaiting() }
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 14)
-                    .background(.background)
+                if services.systemExtension.state != .ready && services.systemExtension.state != .idle {
+                    systemExtensionBanner
                     Divider()
                 }
-                switch page {
-                case .connection:
-                    ConnectionPage(vpn: vpn,
-                        onImportFile: { showingImporter = true },
-                        onPaste: { showingPaste = true },
-                        onImportURL: { vpn.discardImport(); showingURLImport = true },
-                        onImportQR: {},
-                        onShowDetail: { detailProfileID = $0 },
-                        onDelete: { pendingDeletion = $0 },
-                        onShowProfiles: { page = .profiles })
-                case .profiles:
-                    MacProfilesView(vpn: vpn,
-                        onImportFile: { showingImporter = true },
-                        onPaste: { showingPaste = true },
-                        onImportURL: { vpn.discardImport(); showingURLImport = true },
-                        onShowConnection: { page = .connection },
-                        onShowInfo: { showingInfo = true })
-                case .network:
-                    MacNetworkView(vpn: vpn)
-                case .settings:
-                    SettingsPage(vpn: vpn, onShowProfile: { detailProfileID = $0 })
-                default:
-                    NavigationStack {
-                        settingsDestination
-                    }
-                    .id(page)
-                }
+                detailContent
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
-        .toolbar {
-            if #available(macOS 26, *) {
-                DefaultToolbarItem(kind: .sidebarToggle, placement: .navigation)
-                    .sharedBackgroundVisibility(.hidden)
-            }
-        }
-        .font(.platformBody)
-        .controlSize(.regular)
-        .environment(\.defaultMinListRowHeight, 36)
         .toast(vpn.toast, enabled: detailProfileID == nil && !showingInfo)
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.yaml, .json, .plainText]) { result in
             switch result {
@@ -153,16 +83,20 @@ struct MacContentView: View {
             PasteConfiguration(name: $pendingImportName) { text in
                 await vpn.stage(Data(text.utf8))
                 return vpn.imported.isEmpty ? vpn.importError : nil
-            }.frame(minWidth: 600, minHeight: 430)
+            }
+            .frame(minWidth: 560, minHeight: 420)
         }
         .sheet(isPresented: $showingURLImport, onDismiss: presentStagedPreview) {
-            URLImport(vpn: vpn, name: $pendingImportName).frame(minWidth: 560, minHeight: 360)
+            URLImport(vpn: vpn, name: $pendingImportName)
+                .frame(minWidth: 520, minHeight: 320)
         }
         .sheet(isPresented: $showingPreview, onDismiss: vpn.discardImport) {
             if let first = vpn.imported.first {
-                ImportPreview(vpn: vpn, selectedNode: first.id, initialName: pendingImportName).frame(minWidth: 600, minHeight: 500)
+                ImportPreview(vpn: vpn, selectedNode: first.id, initialName: pendingImportName)
+                    .frame(minWidth: 560, minHeight: 480)
             } else {
-                ImportPreview(vpn: vpn, selectedNode: "", initialName: pendingImportName).frame(minWidth: 600, minHeight: 500)
+                ImportPreview(vpn: vpn, selectedNode: "", initialName: pendingImportName)
+                    .frame(minWidth: 560, minHeight: 480)
             }
         }
         .sheet(isPresented: Binding(
@@ -171,10 +105,12 @@ struct MacContentView: View {
         )) {
             if let detailProfileID {
                 ProfileDetailView(vpn: vpn, profileID: detailProfileID)
+                    .frame(minWidth: 620, minHeight: 520)
             }
         }
         .sheet(isPresented: $showingInfo) {
             ConnectionInfoView(vpn: vpn)
+                .frame(minWidth: 480, minHeight: 440)
         }
         .alert("删除配置？", isPresented: Binding(
             get: { pendingDeletion != nil },
@@ -190,88 +126,154 @@ struct MacContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .importLuckyClashFile)) { _ in
             showingImporter = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: .selectLuckyClashPage)) { notification in
+            if let raw = notification.object as? String, let target = Page(rawValue: raw) {
+                page = target
+            }
+        }
         .onOpenURL { url in
             handleOpenURL(url)
         }
     }
 
+    @ViewBuilder private var detailContent: some View {
+        switch page {
+        case .connection:
+            MacConnectionView(
+                vpn: vpn,
+                onImportFile: { showingImporter = true },
+                onPaste: { showingPaste = true },
+                onImportURL: { vpn.discardImport(); showingURLImport = true },
+                onShowDetail: { detailProfileID = $0 },
+                onDelete: { pendingDeletion = $0 },
+                onShowProfiles: { page = .profiles },
+                onShowInfo: { showingInfo = true }
+            )
+        case .profiles:
+            MacProfilesView(
+                vpn: vpn,
+                onImportFile: { showingImporter = true },
+                onPaste: { showingPaste = true },
+                onImportURL: { vpn.discardImport(); showingURLImport = true },
+                onShowConnection: { page = .connection },
+                onShowInfo: { showingInfo = true }
+            )
+        case .network:
+            MacNetworkView(vpn: vpn)
+        case .overrides:
+            NavigationStack {
+                ConfigurationOverridesView(vpn: vpn)
+            }
+            .id(page)
+        case .aiControl:
+            NavigationStack {
+                MacAIControlSettingsView(services: services)
+            }
+            .id(page)
+        case .settings:
+            SettingsPage(vpn: vpn, onShowProfile: { detailProfileID = $0 })
+        }
+    }
+
+    private var systemExtensionBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "network.badge.shield.half.filled")
+                .foregroundStyle(.orange)
+            Text(services.systemExtension.state.message)
+                .font(.callout)
+            Spacer(minLength: 8)
+            if services.systemExtension.state == .activating || services.systemExtension.state == .awaitingApproval {
+                Button("取消等待") { services.systemExtension.cancelWaiting() }
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.orange.opacity(0.08))
+    }
+
     private var sidebar: some View {
         List(selection: $page) {
-            if sidebarSearch.isEmpty {
-                HStack(spacing: 10) {
-                    Image(nsImage: NSApplication.shared.applicationIconImage)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 48, height: 48)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("LuckyClash").font(.system(size: 16, weight: .semibold))
-                        Text("网络与代理设置").font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
+            Section {
+                ForEach([Page.connection, .profiles, .network]) { item in
+                    sidebarItem(item)
                 }
-                .padding(.vertical, 8)
-                .accessibilityElement(children: .combine)
-                .selectionDisabled()
             }
-            sidebarSection("", pages: [.connection, .profiles, .network])
-            sidebarSection("设置", pages: [.settings, .appearance, .subscriptions, .resources])
-            sidebarSection("高级", pages: [.advanced, .overrides, .aiControl, .diagnostics])
+            Section("管理") {
+                ForEach([Page.overrides, .aiControl, .settings]) { item in
+                    sidebarItem(item)
+                }
+            }
         }
         .listStyle(.sidebar)
-        .font(.system(size: 13))
-        .environment(\.defaultMinListRowHeight, 34)
-        .searchable(text: $sidebarSearch, placement: .sidebar, prompt: "搜索设置")
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(spacing: 8) {
-                Circle().fill(vpn.status == .connected ? Color.green : Color.secondary)
-                    .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(VPNStatusText.status(vpn)).font(.system(size: 12, weight: .medium))
-                    Text(vpn.library.selectedProfile?.name ?? "尚未选择配置")
-                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
+            sidebarStatusFooter
         }
         .navigationTitle("LuckyClash")
-        .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
+        .navigationSplitViewColumnWidth(min: 196, ideal: 214, max: 260)
     }
 
-    @ViewBuilder private func sidebarSection(_ title: String, pages: [Page]) -> some View {
-        let matches = pages.filter { sidebarSearch.isEmpty || $0.title.localizedCaseInsensitiveContains(sidebarSearch) }
-        if !matches.isEmpty {
-            Section(title) {
-                ForEach(matches) { item in
-                    Label {
-                        Text(item.title)
-                    } icon: {
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white)
-                            .frame(width: 25, height: 25)
-                            .background(item.color.gradient, in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .padding(.vertical, 2)
-                    .tag(item)
-                    .accessibilityIdentifier("mac-page-" + item.rawValue)
+    private func sidebarItem(_ item: Page) -> some View {
+        Label(item.title, systemImage: item.symbol)
+            .tag(item)
+            .accessibilityIdentifier("mac-page-" + item.rawValue)
+    }
+
+    private var sidebarStatusFooter: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(sidebarStatusColor)
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(VPNStatusText.status(vpn))
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                    Text(vpn.library.selectedProfile?.name ?? "尚未选择配置")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
+                Spacer(minLength: 4)
+                Button {
+                    toggleVPNFromSidebar()
+                } label: {
+                    Image(systemName: "power")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(vpn.isActive ? Color.accentColor : Color.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            (vpn.isActive ? Color.accentColor.opacity(0.14) : MacSurface.subtleFill),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(vpn.busy || vpn.switchingProfile || vpn.library.selectedProfile == nil)
+                .help(vpn.isActive ? "断开 VPN" : "连接 VPN")
+                .accessibilityLabel(vpn.isActive ? "断开 VPN" : "连接 VPN")
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
-    @ViewBuilder private var settingsDestination: some View {
-        switch page {
-        case .appearance: AppearanceSettingsView()
-        case .subscriptions: SubscriptionManagementView(vpn: vpn, onShowDetail: { detailProfileID = $0 })
-        case .resources: ResourceManagementView(vpn: vpn)
-        case .advanced: AdvancedNetworkView(vpn: vpn)
-        case .overrides: ConfigurationOverridesView(vpn: vpn)
-        case .aiControl: MacAIControlSettingsView(services: services)
-        case .diagnostics: DiagnosticsView(log: vpn.diagnostics)
-        default: EmptyView()
+    private var sidebarStatusColor: Color {
+        if vpn.status == .connected { return .green }
+        if vpn.switchingProfile || vpn.requestingConnection
+            || [.connecting, .reasserting, .disconnecting].contains(vpn.status) {
+            return .orange
+        }
+        return .secondary.opacity(0.6)
+    }
+
+    private func toggleVPNFromSidebar() {
+        if vpn.isActive {
+            vpn.disconnect()
+        } else if UserDefaults.standard.integer(forKey: "tunnelDisclosureVersion") != 1 {
+            page = .connection
+        } else {
+            Task { await vpn.connect() }
         }
     }
 
@@ -306,5 +308,4 @@ struct MacContentView: View {
             showingPreview = true
         }
     }
-
 }

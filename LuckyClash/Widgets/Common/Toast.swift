@@ -31,7 +31,11 @@ private struct ToastPresenter: ViewModifier {
                 if enabled, let visibleMessage {
                     toastContent(visibleMessage)
                         .padding(.horizontal, 16)
+                        #if os(macOS)
+                        .padding(.top, 12)
+                        #else
                         .padding(.top, visibleMessage.isSuccess ? 52 : 8)
+                        #endif
                         .transition(.opacity)
                 }
             }
@@ -124,7 +128,11 @@ private struct ToastPresenter: ViewModifier {
         }
         .font(.subheadline)
         .padding(12)
+        #if os(macOS)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        #else
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        #endif
         .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
     }
 }

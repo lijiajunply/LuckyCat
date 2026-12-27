@@ -7,69 +7,100 @@ struct ConnectionDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let connection: ClashConnection
     var vpn: PrototypeVPN?
+    var isInspector = false
+    var onClose: (() -> Void)? = nil
     @State private var addingRule = false
     @State private var ruleMessage: String?
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("目标") {
-                    row("域名", connection.metadata.host)
-                    row("SNI", connection.metadata.sniffHost)
-                    row("目的地址", destination)
-                    row("远端", connection.metadata.remoteDestination)
-                    row("目的地区", connection.metadata.destinationGeoIP.joined(separator: ", "))
+        Group {
+            if isInspector {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("连接详情")
+                            .font(.headline)
+                        Spacer()
+                        if let onClose {
+                            Button {
+                                onClose()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("关闭详情")
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    Divider()
+                    detailContent
                 }
-                Section("路由") {
-                    row("规则", connection.ruleSummary)
-                    row("节点链", connection.chains.joined(separator: " → "))
-                    row("出站", connection.outboundName)
-                }
-                if let vpn, let profile = vpn.library.selectedProfile, let rule = rulePrefix {
-                    Section("添加规则") {
-                        Text(rule.target).font(.platformCaption).foregroundStyle(.secondary)
-                        Menu("添加到当前配置", systemImage: "plus.circle") {
-                            Button("直连") { addRule(rule.prefix, policy: "DIRECT", profile: profile, vpn: vpn) }
-                            Button("拒绝") { addRule(rule.prefix, policy: "REJECT", profile: profile, vpn: vpn) }
-                            ForEach(profile.clashGroups ?? [], id: \.name) { group in
-                                Button(group.name) { addRule(rule.prefix, policy: group.name, profile: profile, vpn: vpn) }
+            } else {
+                NavigationStack {
+                    detailContent
+                        .navigationTitle("连接详情")
+                        .platformInlineTitle()
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { dismiss() }
                             }
                         }
-                        .disabled(addingRule || !vpn.canUpdateProfile(profile.id))
-                        if let ruleMessage { Text(ruleMessage).font(.platformCaption).foregroundStyle(.secondary) }
-                    }
                 }
-                Section("传输") {
-                    row("网络", connection.metadata.network.uppercased())
-                    row("类型", connection.metadata.type)
-                    row("来源", source)
-                    row("DNS", connection.metadata.dnsMode)
-                    if let start = connection.start {
-                        LabeledContent(
-                            "开始时间",
-                            value: start.formatted(date: .abbreviated, time: .standard)
-                        )
+                .platformPresentationSheet()
+            }
+        }
+    }
+
+    private var detailContent: some View {
+        PlatformGroupedContent {
+            Section("目标") {
+                row("域名", connection.metadata.host)
+                row("SNI", connection.metadata.sniffHost)
+                row("目的地址", destination)
+                row("远端", connection.metadata.remoteDestination)
+                row("目的地区", connection.metadata.destinationGeoIP.joined(separator: ", "))
+            }
+            Section("路由") {
+                row("规则", connection.ruleSummary)
+                row("节点链", connection.chains.joined(separator: " → "))
+                row("出站", connection.outboundName)
+            }
+            if let vpn, let profile = vpn.library.selectedProfile, let rule = rulePrefix {
+                Section("添加规则") {
+                    Text(rule.target).font(.platformCaption).foregroundStyle(.secondary)
+                    Menu("添加到当前配置", systemImage: "plus.circle") {
+                        Button("直连") { addRule(rule.prefix, policy: "DIRECT", profile: profile, vpn: vpn) }
+                        Button("拒绝") { addRule(rule.prefix, policy: "REJECT", profile: profile, vpn: vpn) }
+                        ForEach(profile.clashGroups ?? [], id: \.name) { group in
+                            Button(group.name) { addRule(rule.prefix, policy: group.name, profile: profile, vpn: vpn) }
+                        }
                     }
-                    LabeledContent("接收", value: ImportSummary.bytes(connection.download))
-                    LabeledContent("发送", value: ImportSummary.bytes(connection.upload))
-                }
-                if !connection.metadata.process.isEmpty || !connection.metadata.processPath.isEmpty {
-                    Section("进程") {
-                        row("名称", connection.metadata.process)
-                        row("路径", connection.metadata.processPath)
-                    }
+                    .disabled(addingRule || !vpn.canUpdateProfile(profile.id))
+                    if let ruleMessage { Text(ruleMessage).font(.platformCaption).foregroundStyle(.secondary) }
                 }
             }
-            .navigationTitle("连接详情")
-            .platformInlineTitle()
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+            Section("传输") {
+                row("网络", connection.metadata.network.uppercased())
+                row("类型", connection.metadata.type)
+                row("来源", source)
+                row("DNS", connection.metadata.dnsMode)
+                if let start = connection.start {
+                    LabeledContent(
+                        "开始时间",
+                        value: start.formatted(date: .abbreviated, time: .standard)
+                    )
+                }
+                LabeledContent("接收", value: ImportSummary.bytes(connection.download))
+                LabeledContent("发送", value: ImportSummary.bytes(connection.upload))
+            }
+            if !connection.metadata.process.isEmpty || !connection.metadata.processPath.isEmpty {
+                Section("进程") {
+                    row("名称", connection.metadata.process)
+                    row("路径", connection.metadata.processPath)
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 
     private var rulePrefix: (prefix: String, target: String)? {

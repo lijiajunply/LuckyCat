@@ -133,13 +133,38 @@ final class AppServices {
 
 extension Notification.Name {
     static let importLuckyClashFile = Notification.Name("LuckyClash.importFile")
+    static let selectLuckyClashPage = Notification.Name("LuckyClash.selectPage")
 }
 
 @MainActor
 final class MacAppDelegate: NSObject, NSApplicationDelegate {
     var services: AppServices?
+    var openMainWindow: (() -> Void)?
     private var terminating = false
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        Task { @MainActor in
+            await Task.yield()
+            let hasVisibleMain = NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) }
+            guard !hasVisibleMain else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            if let openMainWindow {
+                openMainWindow()
+                return
+            }
+            if let fileMenu = NSApp.mainMenu?.items.first(where: { $0.submenu?.items.contains(where: { $0.title == "显示主窗口" }) == true })?.submenu,
+               let index = fileMenu.items.firstIndex(where: { $0.title == "显示主窗口" }) {
+                fileMenu.performActionForItem(at: index)
+            }
+        }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            openMainWindow?()
+        }
+        return true
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminating, let services else { return .terminateCancel }
         terminating = true

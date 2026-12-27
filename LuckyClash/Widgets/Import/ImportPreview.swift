@@ -98,6 +98,7 @@ struct ImportPreview: View {
                 }
                 if let error = vpn.importError { Text(error).foregroundStyle(.orange) }
             }
+            .platformSheetForm()
             .navigationTitle("导入预览")
             .interactiveDismissDisabled(saving)
             .toolbar {

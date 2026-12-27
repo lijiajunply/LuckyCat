@@ -110,11 +110,30 @@ extension View {
         self
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .frame(maxWidth: 700)
+            .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(nsColor: .windowBackgroundColor))
         #else
         self
+        #endif
+    }
+
+    @ViewBuilder func platformSheetForm() -> some View {
+        #if os(macOS)
+        self
+            .formStyle(.grouped)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func platformPresentationSheet() -> some View {
+        #if os(macOS)
+        self
+        #else
+        self
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         #endif
     }
 }

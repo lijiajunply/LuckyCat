@@ -84,7 +84,9 @@ struct BanRiskAuditView: View {
             }
             generalServicesSection
         }
+        #if !os(macOS)
         .platformGroupedList()
+        #endif
         .navigationTitle("风控检测与调优")
         .platformInlineTitle()
         .toolbar {

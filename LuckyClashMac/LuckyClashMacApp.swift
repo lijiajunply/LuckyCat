@@ -12,15 +12,18 @@ struct LuckyClashMacApp: App {
     var body: some Scene {
         Window("LuckyClash", id: "main") {
             MacContentView(services: services)
-                .frame(minWidth: 900, minHeight: 640)
+                .frame(minWidth: 880, minHeight: 600)
                 .modifier(MacAppearance())
                 .tint(AppAppearance.accent(accent))
                 .task {
                     delegate.services = services
+                    delegate.openMainWindow = { openMainWindow() }
                     await services.start()
                 }
         }
-        .defaultSize(width: 980, height: 720)
+        .defaultSize(width: 1040, height: 720)
+        .defaultLaunchBehavior(.presented)
+        .restorationBehavior(.disabled)
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -33,27 +36,78 @@ struct LuckyClashMacApp: App {
                 }.keyboardShortcut("o")
                 Button("显示主窗口") { openMainWindow() }
             }
+            CommandMenu("前往") {
+                ForEach(Array(MacContentView.Page.allCases.enumerated()), id: \.element.id) { index, page in
+                    Button(page.title) {
+                        openMainWindow()
+                        NotificationCenter.default.post(name: .selectLuckyClashPage, object: page.rawValue)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                }
+            }
             CommandMenu("VPN") {
-                Button(services.vpn.isActive ? "断开" : "连接") { toggleVPN() }
+                Button(services.vpn.isActive ? "断开 VPN" : "连接 VPN") { toggleVPN() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
                     .disabled(services.vpn.busy || services.vpn.switchingProfile || services.vpn.library.selectedProfile == nil)
+                Divider()
+                Picker("分流模式", selection: Binding(
+                    get: { services.vpn.library.trafficMode },
+                    set: { services.vpn.setMode($0) }
+                )) {
+                    ForEach(TrafficMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .disabled(services.vpn.busy || services.vpn.switchingProfile)
             }
         }
         Settings {
             SettingsPage(vpn: services.vpn, onShowProfile: { _ in openMainWindow() })
-                .font(.platformBody)
-                .controlSize(.regular)
-                .environment(\.defaultMinListRowHeight, 36)
-                .frame(width: 720, height: 650)
+                .frame(minWidth: 620, idealWidth: 720, minHeight: 520, idealHeight: 640)
                 .modifier(MacAppearance())
                 .tint(AppAppearance.accent(accent))
         }
         MenuBarExtra("LuckyClash", systemImage: services.vpn.status == .connected ? "bolt.shield.fill" : "bolt.shield") {
-            Text(VPNStatusText.status(services.vpn))
-            Text(services.vpn.library.selectedProfile?.name ?? "尚未选择配置")
-            if let node = services.vpn.library.selectedProfile?.globalTarget { Text(node) }
+            let statusLine = VPNStatusText.status(services.vpn)
+            let profileLine = services.vpn.library.selectedProfile?.name ?? "尚未选择配置"
+            Text("\(statusLine) · \(profileLine)")
+            if let node = services.vpn.library.selectedProfile?.selectedOutboundName {
+                Text("当前节点：\(node)")
+            }
             Divider()
             Button(services.vpn.isActive ? "断开 VPN" : "连接 VPN") { toggleVPN() }
                 .disabled(services.vpn.busy || services.vpn.switchingProfile || services.vpn.library.selectedProfile == nil)
+            Menu("分流模式：\(services.vpn.library.trafficMode.title)") {
+                ForEach(TrafficMode.allCases, id: \.self) { mode in
+                    Button {
+                        services.vpn.setMode(mode)
+                    } label: {
+                        if services.vpn.library.trafficMode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
+            }
+            .disabled(services.vpn.busy || services.vpn.switchingProfile)
+            if !services.vpn.library.profiles.isEmpty {
+                Menu("切换配置") {
+                    ForEach(services.vpn.library.profiles) { profile in
+                        Button {
+                            services.vpn.select(profileID: profile.id)
+                        } label: {
+                            if services.vpn.library.selectedProfileID == profile.id {
+                                Label(profile.name, systemImage: "checkmark")
+                            } else {
+                                Text(profile.name)
+                            }
+                        }
+                    }
+                }
+                .disabled(!services.vpn.canSelectProfile)
+            }
+            Divider()
             Button("打开主窗口") { openMainWindow() }
             SettingsLink { Text("设置…") }
             Divider()
