@@ -72,9 +72,18 @@ struct OutboundIPDetailView: View {
                     .foregroundStyle(color(report.quality))
             }
             LabeledContent("类型", value: report.kind.title)
+            if let riskScore = report.riskScore {
+                LabeledContent("风险评分") {
+                    Text("\(riskScore) / 100")
+                        .foregroundStyle(riskScore >= 80 ? .red : (riskScore >= 50 ? .orange : .green))
+                }
+            }
             LabeledContent("命中标记", value: report.flags.isEmpty ? "无" : report.flags.joined(separator: "、"))
             if !report.countryName.isEmpty {
                 LabeledContent("国家/地区", value: country(report))
+            }
+            if let timezone = report.timezone, !timezone.isEmpty {
+                LabeledContent("出口时区", value: timezone)
             }
         } header: {
             Text("基础信息")

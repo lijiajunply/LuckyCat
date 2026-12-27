@@ -9,6 +9,7 @@ nonisolated struct ConfigurationOverrides: Codable, Equatable, Sendable {
     var dnsMode: DNSMode?
     var nameservers: [String]?
     var fallback: [String]?
+    var proxyServerNameservers: [String]?
     var fakeIPFilter: [String]?
     var dnsRespectRules: Bool?
     var dnsIPv6: Bool?
@@ -26,6 +27,7 @@ nonisolated struct ConfigurationOverrides: Codable, Equatable, Sendable {
         dns["enhanced-mode"] = dnsMode?.rawValue
         dns["nameserver"] = nameservers
         dns["fallback"] = fallback
+        dns["proxy-server-nameserver"] = proxyServerNameservers
         dns["fake-ip-filter"] = fakeIPFilter
         dns["respect-rules"] = dnsRespectRules
         dns["ipv6"] = dnsIPv6

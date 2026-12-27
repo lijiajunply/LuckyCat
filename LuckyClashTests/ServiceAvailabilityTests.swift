@@ -32,4 +32,30 @@ struct ServiceAvailabilityTests {
         #expect(google.status == .reachable)
         #expect(google.latency == 12)
     }
+
+    @Test func detectsCloudflareChallengeAndAPIAvailability() {
+        let baseClaude = ServiceAvailabilityProbe.interpret(.claude, status: 200, body: "loc=US\n", latency: 35)
+        #expect(baseClaude.status == .reachable)
+
+        let challenged = ServiceAvailabilityProbe.mergeClaudeLoginProbe(
+            base: baseClaude,
+            status: 403,
+            headers: ["cf-mitigated": "challenge"],
+            body: "<title>Just a moment...</title>"
+        )
+        #expect(challenged.status == .challenged)
+
+        let claudeAPI = ServiceAvailabilityProbe.interpret(.claudeAPI, status: 401, body: #"{"type":"error"}"#, latency: 42)
+        #expect(claudeAPI.status == .reachable)
+
+        let openAIRestricted = ServiceAvailabilityProbe.interpret(
+            .openAIAPI, status: 403, body: #"{"error":{"code":"unsupported_country_region_territory"}}"#, latency: 50
+        )
+        #expect(openAIRestricted.status == .restricted)
+
+        let geminiRestricted = ServiceAvailabilityProbe.interpret(
+            .gemini, status: 200, body: "Gemini isn't currently supported in your country", latency: 60
+        )
+        #expect(geminiRestricted.status == .restricted)
+    }
 }

@@ -1,0 +1,251 @@
+import Clash
+import Foundation
+import Testing
+#if os(macOS)
+@testable import LuckyClashMac
+#else
+@testable import LuckyClash
+#endif
+
+struct BanRiskAuditTests {
+    @Test func parsesCloudflareDualStackTrace() {
+        let trace = """
+        fl=123f45
+        h=1.1.1.1
+        ip=203.0.113.10
+        loc=US
+        tls=TLSv1.3
+        warp=off
+        """
+        let parsed = DualStackProbe.parseTrace(trace)
+        #expect(parsed?.ip == "203.0.113.10")
+        #expect(parsed?.countryCode == "US")
+        #expect(parsed?.warp == "off")
+        #expect(parsed?.tls == "TLSv1.3")
+    }
+
+    @Test func detectsIPv6LeakAndMismatch() {
+        let leak = DualStackReport(
+            ipv4: .init(ip: "1.2.3.4", countryCode: "US", warp: "off", tls: "TLSv1.3"),
+            ipv6: .init(ip: "240e::1", countryCode: "CN", warp: "off", tls: "TLSv1.3"),
+            checkedAt: .now
+        )
+        #expect(leak.hasIPv6Leak)
+        #expect(leak.hasRegionMismatch)
+
+        let clean = DualStackReport(
+            ipv4: .init(ip: "1.2.3.4", countryCode: "JP", warp: "off", tls: "TLSv1.3"),
+            ipv6: nil,
+            checkedAt: .now
+        )
+        #expect(!clean.hasIPv6Leak)
+        #expect(!clean.hasRegionMismatch)
+    }
+
+    @Test func evaluatorFlagsHighRiskRestrictedAndLeakingSetup() {
+        let outbound = OutboundIPReport(
+            ip: "198.51.100.8",
+            countryCode: "HK",
+            country: "Hong Kong",
+            kind: .hosting,
+            organization: "DigitalOcean LLC",
+            asn: 14061,
+            isProxy: true,
+            isVPN: true,
+            isTor: false,
+            isAbuser: true,
+            riskScore: 88,
+            timezone: "Asia/Hong_Kong",
+            hasSecurityMetadata: true,
+            source: "ipquery.io",
+            checkedAt: .now
+        )
+        let dualStack = DualStackReport(
+            ipv4: .init(ip: "198.51.100.8", countryCode: "US", warp: "off", tls: "TLSv1.3"),
+            ipv6: .init(ip: "240e::1", countryCode: "CN", warp: "off", tls: "TLSv1.3"),
+            checkedAt: .now
+        )
+        let services: [ServiceTarget: ServiceAvailabilityResult] = [
+            .claude: .init(target: .claude, status: .challenged, latency: 120, region: "US", detail: "CF challenge"),
+            .claudeAPI: .init(target: .claudeAPI, status: .restricted, latency: 90, region: nil, detail: "403"),
+        ]
+        let assessment = BanRiskEvaluator.evaluate(
+            outbound: outbound,
+            recentCountries: ["US", "JP"],
+            dualStack: dualStack,
+            services: services,
+            overrides: .empty,
+            tunnel: TunnelRiskSnapshot(ipv6Mode: "config", queryMode: "config", bypassPrivate: false),
+            profile: ProfileRiskSnapshot(
+                trafficMode: .rule,
+                activeGroupName: "Auto",
+                activeGroupType: "url-test",
+                hasFixedMember: false
+            ),
+            localTimeZone: TimeZone(identifier: "Asia/Shanghai")!
+        )
+
+        #expect(assessment.level == .high)
+        #expect(assessment.score >= 80)
+        #expect(assessment.findings.contains { $0.id == "ip-region" && $0.severity == .critical })
+        #expect(assessment.findings.contains { $0.id == "ipv6-leak" && $0.remediation == .blockIPv6Leak })
+        #expect(assessment.findings.contains { $0.id == "ip-hopping" })
+        #expect(assessment.findings.contains { $0.id == "dynamic-group" })
+        #expect(assessment.actionableRemediations.contains(.blockIPv6Leak))
+        #expect(assessment.actionableRemediations.contains(.hardenDNS))
+        #expect(assessment.actionableRemediations.contains(.blockQUIC))
+    }
+
+    @Test func evaluatorReportsLowRiskWhenHardenedAndResidential() {
+        let outbound = OutboundIPReport(
+            ip: "73.12.34.56",
+            countryCode: "US",
+            country: "United States",
+            kind: .residential,
+            organization: "Comcast Cable",
+            asn: 7922,
+            riskScore: 4,
+            timezone: "America/Los_Angeles",
+            hasSecurityMetadata: true,
+            source: "ipquery.io",
+            checkedAt: .now
+        )
+        let state = AntiBanTuning.recommended(
+            from: AntiBanTuningState(
+                blockIPv6Leak: false,
+                hardenDNS: false,
+                dnsPreset: .keepConfig,
+                enableSniffer: false,
+                blockQUIC: false,
+                pinnedNodes: [.claude: "US-Static-01"]
+            )
+        )
+        let overrides = AntiBanTuning.apply(state, to: .empty)
+        let assessment = BanRiskEvaluator.evaluate(
+            outbound: outbound,
+            recentCountries: ["US"],
+            dualStack: DualStackReport(
+                ipv4: .init(ip: "73.12.34.56", countryCode: "US", warp: "off", tls: "TLSv1.3"),
+                ipv6: nil,
+                checkedAt: .now
+            ),
+            services: [
+                .claude: .init(target: .claude, status: .reachable, latency: 85, region: "US"),
+                .claudeAPI: .init(target: .claudeAPI, status: .reachable, latency: 72, region: nil),
+            ],
+            overrides: overrides,
+            tunnel: TunnelRiskSnapshot(ipv6Mode: "disabled", queryMode: "ipv4-only", bypassPrivate: false),
+            profile: ProfileRiskSnapshot(
+                trafficMode: .rule,
+                activeGroupName: "Proxy",
+                activeGroupType: "select",
+                hasFixedMember: true
+            ),
+            localTimeZone: TimeZone(identifier: "America/Los_Angeles")!
+        )
+
+        #expect(assessment.level == .low)
+        #expect(assessment.score == 0)
+        #expect(assessment.actionableRemediations.isEmpty)
+    }
+
+    @Test func antiBanTuningPreservesUserAuthoredPrependRules() {
+        var base = ConfigurationOverrides.empty
+        base.prependRules = [
+            "DOMAIN-SUFFIX,mycompany.internal,DIRECT",
+            "IP-CIDR,10.0.0.0/8,DIRECT"
+        ]
+
+        let state = AntiBanTuningState(
+            blockIPv6Leak: true,
+            hardenDNS: true,
+            dnsPreset: .cloudflareDoH,
+            enableSniffer: true,
+            blockQUIC: true,
+            pinnedNodes: [.claude: "US-Res-1", .chatGPT: "JP-Res-2"]
+        )
+        let applied = AntiBanTuning.apply(state, to: base)
+
+        #expect(applied.dnsIPv6 == false)
+        #expect(applied.dnsMode == .fakeIP)
+        #expect(applied.dnsRespectRules == true)
+        #expect(applied.nameservers == nil)
+        #expect(applied.proxyServerNameservers == AntiBanTuning.directProxyServerNameservers)
+        #expect(applied.fallback == AntiBanDNSPreset.cloudflareDoH.nameservers)
+        #expect(applied.sniffer == true)
+        #expect(AntiBanTuning.isBlockingQUIC(in: applied))
+        #expect(applied.prependRules.contains("DOMAIN-SUFFIX,claude.ai,US-Res-1"))
+        #expect(applied.prependRules.contains("DOMAIN-SUFFIX,openai.com,JP-Res-2"))
+        #expect(applied.prependRules.contains("DOMAIN-SUFFIX,mycompany.internal,DIRECT"))
+        #expect(applied.prependRules.contains("IP-CIDR,10.0.0.0/8,DIRECT"))
+
+        // Round-trip reading should match the applied state.
+        let readBack = AntiBanTuning.readState(
+            overrides: applied,
+            tunnel: TunnelRiskSnapshot(ipv6Mode: "disabled", queryMode: "ipv4-only", bypassPrivate: false)
+        )
+        #expect(readBack == state)
+
+        // Clearing tuning keeps user-authored rules intact and clears managed DNS fields.
+        let cleared = AntiBanTuning.apply(
+            AntiBanTuningState(
+                blockIPv6Leak: false,
+                hardenDNS: false,
+                dnsPreset: .keepConfig,
+                enableSniffer: false,
+                blockQUIC: false,
+                pinnedNodes: [:]
+            ),
+            to: applied
+        )
+        #expect(!AntiBanTuning.isBlockingQUIC(in: cleared))
+        #expect(!cleared.prependRules.contains { $0.contains("claude.ai") })
+        #expect(cleared.proxyServerNameservers == nil)
+        #expect(cleared.fallback == nil)
+        #expect(cleared.prependRules == base.prependRules)
+    }
+
+    @Test func recommendedTuningProducesValidClashConfigWithoutDNSDeadlock() throws {
+        let baseYAML = """
+        mode: rule
+        proxies:
+          - name: US-Static-01
+            type: ss
+            server: us.example.com
+            port: 8388
+            cipher: aes-128-gcm
+            password: secret
+        proxy-groups:
+          - name: Proxy
+            type: select
+            proxies:
+              - US-Static-01
+        rules:
+          - MATCH,Proxy
+        """
+        // Simulate a user who previously had foreign DoH written into `nameservers`.
+        var legacyBroken = ConfigurationOverrides.empty
+        legacyBroken.dnsMode = .fakeIP
+        legacyBroken.dnsRespectRules = true
+        legacyBroken.nameservers = AntiBanDNSPreset.cloudflareDoH.nameservers
+
+        let recommended = AntiBanTuning.recommended(
+            from: AntiBanTuning.readState(
+                overrides: legacyBroken,
+                tunnel: TunnelRiskSnapshot(ipv6Mode: "config", queryMode: "config", bypassPrivate: false)
+            )
+        )
+        let applied = AntiBanTuning.apply(recommended, to: legacyBroken)
+        #expect(applied.nameservers == nil)
+        #expect(applied.proxyServerNameservers == AntiBanTuning.directProxyServerNameservers)
+        #expect(applied.fallback == AntiBanDNSPreset.cloudflareDoH.nameservers)
+
+        let composed = try ClashOverridePipeline.compose(baseYAML, global: applied, profile: .empty)
+        var validationError: NSError?
+        let valid = ClashValidateConfigShape(composed, &validationError)
+        #expect(valid, "Clash rejected composed YAML: \(validationError?.localizedDescription ?? "unknown")")
+        #expect(composed.contains("proxy-server-nameserver"))
+        #expect(composed.contains("223.5.5.5"))
+        #expect(composed.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"))
+    }
+}

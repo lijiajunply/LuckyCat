@@ -13,6 +13,7 @@ struct ConnectionPage: View {
     @State private var showingServiceStatus = false
     @State private var detection = OutboundIPDetection()
     @State private var services = ServiceAvailability()
+    @State private var dualStack = DualStackDetection()
 
     let vpn: PrototypeVPN
     var onImportFile: () -> Void
@@ -167,10 +168,12 @@ struct ConnectionPage: View {
             .onAppear { refreshDetectionIfNeeded() }
             .onChange(of: vpn.status) { _, status in
                 services.cancel()
+                dualStack.cancel()
                 refreshDetection(after: status)
             }
             .onChange(of: vpn.routeRevision) { _, _ in
                 services.cancel()
+                dualStack.cancel()
                 guard !isRunningForPreviews else { return }
                 detection.invalidate()
                 if vpn.routeChangesInFlight == 0, [.connected, .disconnected].contains(vpn.status) {
@@ -371,8 +374,9 @@ struct ConnectionPage: View {
     private func serviceDescription(_ result: ServiceAvailabilityResult) -> String {
         let status: String
         switch result.status {
-        case .reachable: status = "可连接"
-        case .restricted: status = "地区或访问受限"
+        case .reachable: status = "可用"
+        case .challenged: status = "触发质询"
+        case .restricted: status = "受限/拦截"
         case .unavailable: status = "连接失败"
         case .unknown: status = "状态待确认"
         }
@@ -471,15 +475,50 @@ struct ConnectionPage: View {
     // MARK: - Network detection
 
     private var isRefreshingNetworkDetection: Bool {
-        detection.isChecking || services.isChecking
+        detection.isChecking || services.isChecking || dualStack.isChecking
     }
 
     private func refreshNetworkDetection() {
         guard !PlatformEnvironment.isTesting else { return }
         detection.refresh()
-        #if !os(macOS)
         services.refresh()
-        #endif
+        dualStack.refresh()
+    }
+
+    private var riskAssessment: BanRiskAssessment {
+        let profile = vpn.library.selectedProfile
+        let activeGroupName = profile?.clashGroup
+        let group = activeGroupName.flatMap { name in
+            profile?.clashGroups?.first { $0.name == name }
+        }
+        let hasFixed = profile.flatMap { p in
+            activeGroupName.flatMap { vpn.fixedMember(in: $0, profile: p) }
+        } != nil
+        let profileSnapshot = profile.map { _ in
+            ProfileRiskSnapshot(
+                trafficMode: vpn.library.trafficMode,
+                activeGroupName: activeGroupName,
+                activeGroupType: group?.type,
+                hasFixedMember: hasFixed
+            )
+        }
+        return BanRiskEvaluator.evaluate(
+            outbound: detection.report,
+            recentCountries: detection.recentCountryCodes,
+            dualStack: dualStack.report,
+            services: services.results,
+            overrides: vpn.library.overrides ?? .empty,
+            tunnel: TunnelRiskSnapshot.current(),
+            profile: profileSnapshot
+        )
+    }
+
+    private func riskColor(_ level: BanRiskAssessment.Level) -> Color {
+        switch level {
+        case .low: .green
+        case .medium: .orange
+        case .high: .red
+        }
     }
 
     @ViewBuilder private var networkDetectionSection: some View {
@@ -520,15 +559,45 @@ struct ConnectionPage: View {
                 }
             }
 
-            #if !os(macOS)
+            NavigationLink {
+                BanRiskAuditView(
+                    vpn: vpn,
+                    detection: detection,
+                    services: services,
+                    dualStack: dualStack
+                )
+            } label: {
+                let assessment = riskAssessment
+                HStack(spacing: 10) {
+                    Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                        .foregroundStyle(riskColor(assessment.level))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AI 封号风险与调优")
+                            .foregroundStyle(.primary)
+                        Text(
+                            assessment.actionableRemediations.isEmpty
+                                ? "查看 Claude / ChatGPT 探测与双栈检测"
+                                : "可优化 \(assessment.actionableRemediations.count) 项防风控配置"
+                        )
+                        .font(.platformCaption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Text(assessment.level.title)
+                        .font(.platformCaption.weight(.semibold))
+                        .foregroundStyle(riskColor(assessment.level))
+                }
+            }
+            .accessibilityIdentifier("ban-risk-audit")
+
             DisclosureGroup(isExpanded: $showingServiceStatus) {
                 ForEach(ServiceTarget.allCases) { target in
                     HStack {
-                        Text(target.rawValue)
+                        Text(target.displayName)
                         Spacer()
                         if let result = services.results[target] {
                             Text(serviceDescription(result))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(result.status == .restricted || result.status == .challenged ? .orange : .secondary)
                                 .font(.platformCaption)
                         } else {
                             Text(services.isChecking ? "检测中…" : "未检测")
@@ -552,7 +621,6 @@ struct ConnectionPage: View {
                 }
             }
             .accessibilityIdentifier("service-status")
-            #endif
         } header: {
             HStack {
                 Text("网络检测")
@@ -573,11 +641,7 @@ struct ConnectionPage: View {
                 .accessibilityIdentifier("refresh-network-detection")
             }
         } footer: {
-            #if os(macOS)
-            Text("检测当前出口 IP，结果取决于当前路由。")
-            #else
-            Text("检测当前出口 IP、服务连通性与可识别的地区限制，结果取决于当前路由。")
-            #endif
+            Text("检测当前出口 IP、IPv4/IPv6 双栈一致性、AI 服务风控状态与地区限制，结果取决于当前路由。")
         }
     }
 

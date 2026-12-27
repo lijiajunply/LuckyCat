@@ -53,6 +53,11 @@ struct SettingsPage: View {
                         Label("全局覆写", systemImage: "slider.horizontal.3")
                     }
                     NavigationLink {
+                        StandaloneBanRiskAuditView(vpn: vpn)
+                    } label: {
+                        Label("AI 风控检测与调优", systemImage: "shield.lefthalf.filled.badge.checkmark")
+                    }
+                    NavigationLink {
                         ProvidersView(vpn: vpn)
                     } label: {
                         Label("节点与规则 Providers", systemImage: "square.stack.3d.up")

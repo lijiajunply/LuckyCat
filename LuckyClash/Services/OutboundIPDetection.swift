@@ -48,11 +48,18 @@ nonisolated struct OutboundIPReport: Equatable, Sendable {
     var isVPN = false
     var isTor = false
     var isAbuser = false
+    var riskScore: Int? = nil
+    var timezone: String? = nil
+    var hasSecurityMetadata = true
     var source: String
     var checkedAt: Date
 
+    var isIPv6: Bool {
+        IPv6Address(ip) != nil
+    }
+
     var quality: Quality {
-        if isTor || isAbuser { return .risky }
+        if isTor || isAbuser || (riskScore ?? 0) >= 80 { return .risky }
         switch kind {
         case .residential, .mobile, .business: return .good
         case .hosting, .unknown: return .normal
@@ -112,10 +119,29 @@ nonisolated struct OutboundIPLookup: Sendable {
 @MainActor
 @Observable
 final class OutboundIPDetection {
+    nonisolated struct HistoryEntry: Equatable, Sendable {
+        let ip: String
+        let countryCode: String?
+        let checkedAt: Date
+    }
+
     private(set) var report: OutboundIPReport?
     private(set) var failure: OutboundIPFailure?
     private(set) var isChecking = false
     private(set) var lastAttemptAt: Date?
+    private(set) var history: [HistoryEntry] = []
+
+    /// Distinct non-empty country codes observed in the last 30 minutes.
+    var recentCountryCodes: [String] {
+        let cutoff = Date.now.addingTimeInterval(-30 * 60)
+        var seen: Set<String> = []
+        var ordered: [String] = []
+        for entry in history where entry.checkedAt >= cutoff {
+            guard let code = entry.countryCode, !code.isEmpty, seen.insert(code).inserted else { continue }
+            ordered.append(code)
+        }
+        return ordered
+    }
 
     @ObservationIgnored private let lookup: OutboundIPLookup
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -206,6 +232,12 @@ final class OutboundIPDetection {
         failure = nil
         isChecking = false
         lastAttemptAt = .now
+        if history.last?.ip != report.ip || history.last?.countryCode != report.countryCode {
+            history.append(.init(ip: report.ip, countryCode: report.countryCode, checkedAt: report.checkedAt))
+            if history.count > 12 {
+                history.removeFirst(history.count - 12)
+            }
+        }
     }
 
     private func apply(_ failure: OutboundIPFailure) {
@@ -280,14 +312,25 @@ nonisolated enum OutboundIPSources {
                 }
             }
             var failures: [OutboundIPFailure.SourceFailure] = []
+            var metadataFreeReport: OutboundIPReport?
             for try await result in group {
                 switch result {
                 case .success(let report):
-                    group.cancelAll()
-                    return report
+                    if report.hasSecurityMetadata {
+                        group.cancelAll()
+                        return report
+                    }
+                    // ident.me does not return risk flags; keep it as a fast
+                    // fallback while waiting briefly for a security-aware source.
+                    if metadataFreeReport == nil {
+                        metadataFreeReport = report
+                    }
                 case .failure(let failure):
                     failures.append(failure)
                 }
+            }
+            if let metadataFreeReport {
+                return metadataFreeReport
             }
             let order = Dictionary(
                 uniqueKeysWithValues: sources.enumerated().map { ($1.name, $0) }
@@ -326,6 +369,9 @@ nonisolated enum OutboundIPSources {
             isVPN: bool(risk["is_vpn"]),
             isTor: bool(risk["is_tor"]),
             isAbuser: bool(risk["is_abuser"]),
+            riskScore: intValue(risk["risk_score"]),
+            timezone: text(location["timezone"]),
+            hasSecurityMetadata: !risk.isEmpty,
             source: "ipquery.io",
             checkedAt: .now
         )
@@ -340,6 +386,8 @@ nonisolated enum OutboundIPSources {
             kind: declaredKind(text(json["type"])) ?? .unknown,
             organization: text(json["aso"]),
             asn: asn(json["asn"]),
+            timezone: text(json["tz"]),
+            hasSecurityMetadata: false,
             source: "ident.me",
             checkedAt: .now
         )
@@ -350,6 +398,7 @@ nonisolated enum OutboundIPSources {
         guard json["success"] as? Bool != false else { throw ParseError() }
         let connection = object(json["connection"])
         let security = object(json["security"])
+        let timezone = object(json["timezone"])
         return OutboundIPReport(
             ip: try validIP(json["ip"]),
             countryCode: countryCode(json["country_code"]),
@@ -366,6 +415,8 @@ nonisolated enum OutboundIPSources {
             isVPN: bool(security["vpn"]),
             isTor: bool(security["tor"]),
             isAbuser: bool(security["abuser"]),
+            timezone: text(timezone["id"]),
+            hasSecurityMetadata: !security.isEmpty,
             source: "ipwho.is",
             checkedAt: .now
         )
@@ -373,10 +424,14 @@ nonisolated enum OutboundIPSources {
 
     static func parseIpApiIs(_ data: Data) throws -> OutboundIPReport {
         let json = try object(from: data)
+        let location = object(json["location"])
+        let hasRisk = json["is_proxy"] != nil || json["is_vpn"] != nil
+            || json["is_tor"] != nil || json["is_abuser"] != nil
+            || json["is_datacenter"] != nil
         return OutboundIPReport(
             ip: try validIP(json["ip"]),
-            countryCode: nil,
-            country: text(json["country"]),
+            countryCode: countryCode(location["country_code"]),
+            country: text(json["country"]) ?? text(location["country"]),
             kind: kind(
                 hosting: bool(json["is_datacenter"]),
                 mobile: bool(json["is_mobile"]),
@@ -389,6 +444,8 @@ nonisolated enum OutboundIPSources {
             isVPN: bool(json["is_vpn"]),
             isTor: bool(json["is_tor"]),
             isAbuser: bool(json["is_abuser"]),
+            timezone: text(location["timezone"]),
+            hasSecurityMetadata: hasRisk,
             source: "ipapi.is",
             checkedAt: .now
         )
@@ -464,6 +521,17 @@ nonisolated enum OutboundIPSources {
 
     private static func bool(_ value: Any?) -> Bool {
         (value as? NSNumber)?.boolValue ?? false
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        switch value {
+        case let number as NSNumber:
+            return number.intValue
+        case let text as String:
+            return Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        default:
+            return nil
+        }
     }
 
     private static func asn(_ value: Any?) -> Int? {
