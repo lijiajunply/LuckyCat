@@ -20,13 +20,30 @@ struct BanRiskAuditView: View {
         pinnedNodes: [:]
     )
     @State private var saving = false
+    @State private var hydrated = false
+    @State private var pendingSave: AntiBanTuningState?
     @State private var showGeneralServices = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
     @State private var needsReconnectForTUN = false
 
-    private var currentOverrides: ConfigurationOverrides {
+    private var selectedProfile: Profile? {
+        vpn.library.selectedProfile
+    }
+
+    private var globalOverrides: ConfigurationOverrides {
         vpn.library.overrides ?? .empty
+    }
+
+    private var profileOverrides: ConfigurationOverrides {
+        selectedProfile?.overrides ?? .empty
+    }
+
+    /// Detects legacy global AI pinning rules or foreign DoH nameservers left
+    /// over from an earlier version that can break other profiles on switch.
+    private var hasLegacyGlobalConflict: Bool {
+        AntiBanTuning.hasAIPinningRules(in: globalOverrides)
+            || AntiBanDNSPreset.detect(from: globalOverrides.nameservers) != .keepConfig
     }
 
     private var tunnelSnapshot: TunnelRiskSnapshot {
@@ -34,7 +51,7 @@ struct BanRiskAuditView: View {
     }
 
     private var profileSnapshot: ProfileRiskSnapshot? {
-        guard let profile = vpn.library.selectedProfile else { return nil }
+        guard let profile = selectedProfile else { return nil }
         let activeGroupName = profile.clashGroup
         let group = activeGroupName.flatMap { name in
             profile.clashGroups?.first { $0.name == name }
@@ -54,7 +71,7 @@ struct BanRiskAuditView: View {
             recentCountries: detection.recentCountryCodes,
             dualStack: dualStack.report,
             services: services.results,
-            overrides: currentOverrides,
+            overrides: profileOverrides,
             tunnel: tunnelSnapshot,
             profile: profileSnapshot
         )
@@ -65,11 +82,11 @@ struct BanRiskAuditView: View {
     }
 
     private var staticNodes: [String] {
-        AntiBanTuning.staticNodeNames(for: vpn.library.selectedProfile)
+        AntiBanTuning.staticNodeNames(for: selectedProfile)
     }
 
     private var hasUnsavedTuning: Bool {
-        tuning != AntiBanTuning.readState(overrides: currentOverrides, tunnel: tunnelSnapshot)
+        tuning != AntiBanTuning.readState(overrides: profileOverrides, tunnel: tunnelSnapshot)
     }
 
     var body: some View {
@@ -110,6 +127,21 @@ struct BanRiskAuditView: View {
                 runFullAudit()
             }
         }
+        .onChange(of: vpn.library.selectedProfileID) { _, _ in
+            pendingSave = nil
+            syncTuningFromStore()
+            statusMessage = nil
+            errorMessage = nil
+        }
+        .onChange(of: tuning) { _, newValue in
+            guard hydrated, selectedProfile != nil, hasUnsavedTuning else { return }
+            enqueueSave(newValue)
+        }
+        .onDisappear {
+            if hydrated, selectedProfile != nil, hasUnsavedTuning {
+                enqueueSave(tuning)
+            }
+        }
     }
 
     // MARK: - Sections
@@ -138,7 +170,32 @@ struct BanRiskAuditView: View {
             }
             .padding(.vertical, 4)
 
-            if !assessment.actionableRemediations.isEmpty {
+            if let profile = selectedProfile {
+                LabeledContent("当前调优配置", value: profile.name)
+            } else {
+                Text("请先导入并选择一个配置后再保存调优。")
+                    .font(.platformFootnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            if hasLegacyGlobalConflict {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("检测到旧版全局规则冲突", systemImage: "exclamationmark.triangle.fill")
+                        .font(.platformCallout.weight(.medium))
+                        .foregroundStyle(.orange)
+                    Text("全局覆写中残留了特定配置的节点锁定规则或国外主 DNS，切换其他订阅配置时会导致内核报错。点击下方按钮一键清理即可恢复。")
+                        .font(.platformCaption)
+                        .foregroundStyle(.secondary)
+                    Button("清理旧版全局冲突") {
+                        cleanupLegacyGlobalConflict()
+                    }
+                    .font(.platformCallout.weight(.medium))
+                    .disabled(saving || vpn.busy || vpn.switchingProfile)
+                }
+                .padding(.vertical, 2)
+            }
+
+            if !assessment.actionableRemediations.isEmpty, selectedProfile != nil {
                 Button {
                     applyRecommendedTuning()
                 } label: {
@@ -325,49 +382,73 @@ struct BanRiskAuditView: View {
             }
 
             Button {
-                saveTuning(tuning)
+                enqueueSave(tuning)
             } label: {
                 HStack {
                     if saving {
                         ProgressView().controlSize(.small)
                     }
-                    Text(hasUnsavedTuning ? "保存并应用调优配置" : "已与当前配置同步")
+                    Text(saving ? "正在保存…" : (hasUnsavedTuning ? "立即保存到当前配置" : "已自动同步到当前配置"))
                 }
             }
-            .disabled(saving || !hasUnsavedTuning || vpn.busy || vpn.switchingProfile)
+            .disabled(saving || selectedProfile == nil || !hasUnsavedTuning || vpn.busy || vpn.switchingProfile)
 
             if tuning.blockIPv6Leak || tuning.hardenDNS || tuning.enableSniffer || tuning.blockQUIC || tuning.hasAnyPinnedNode
-                || AntiBanDNSPreset.detect(from: currentOverrides.nameservers) != .keepConfig {
-                Button("恢复默认配置（清除全部调优）", role: .destructive) {
+                || hasLegacyGlobalConflict {
+                Button("恢复当前配置默认（清除调优）", role: .destructive) {
                     resetAllTuning()
                 }
                 .disabled(saving || vpn.busy || vpn.switchingProfile)
             }
         } header: {
-            Text("可调配防风控选项")
+            Text(selectedProfile.map { "可调配防风控选项 · \($0.name)" } ?? "可调配防风控选项")
         } footer: {
-            Text("规则与 DNS 项会写入全局覆写并在连接中热重载；保留你原有的其他自定义覆写规则。")
+            Text("规则与 DNS 项仅保存到当前配置（不同配置互不干扰），并在连接中热重载；保留你原有的其他自定义覆写规则。")
         }
     }
 
     private var aiPinningSection: some View {
-        Section {
+        let currentMainNode = selectedProfile?.selectedOutboundName
+        return Section {
             ForEach(AIServiceGroup.allCases) { group in
-                Picker(group.title, selection: pinnedNodeBinding(for: group)) {
-                    Text("跟随默认分流").tag("")
-                    ForEach(staticNodes, id: \.self) { node in
-                        Text(node).tag(node)
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker(group.title, selection: pinnedNodeBinding(for: group)) {
+                        Text("跟随默认分流").tag("")
+                        if let pinned = tuning.pinnedNodes[group], !pinned.isEmpty, !staticNodes.contains(pinned) {
+                            Text("\(pinned)（当前配置无此节点）").tag(pinned)
+                        }
+                        ForEach(staticNodes, id: \.self) { node in
+                            Text(node).tag(node)
+                        }
+                    }
+                    if let pinned = tuning.pinnedNodes[group], !pinned.isEmpty {
+                        if !staticNodes.contains(pinned) {
+                            Text("该节点无效或属于订阅信息项，请改选真实节点或「跟随默认分流」。")
+                                .font(.platformCaption2)
+                                .foregroundStyle(.red)
+                        } else if let currentMainNode, pinned != currentMainNode {
+                            Text("独立出口：仅 \(group.title) 走「\(pinned)」，与当前主节点「\(currentMainNode)」出口 IP 不同。")
+                                .font(.platformCaption2)
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
             }
-            Button("保存节点锁定") {
-                saveTuning(tuning)
+            Button {
+                enqueueSave(tuning)
+            } label: {
+                HStack {
+                    if saving {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(saving ? "正在保存节点锁定…" : (hasUnsavedTuning ? "立即保存节点锁定" : "节点锁定已自动保存"))
+                }
             }
-            .disabled(saving || !hasUnsavedTuning || vpn.busy || vpn.switchingProfile)
+            .disabled(saving || selectedProfile == nil || !hasUnsavedTuning || vpn.busy || vpn.switchingProfile)
         } header: {
-            Text("AI 专用静态节点锁定")
+            Text("AI 专用静态节点锁定（仅当前配置）")
         } footer: {
-            Text("已自动过滤自动测速与负载均衡组。为 Claude / OpenAI 锁定单一静态节点可有效避免跨国 IP 跳变。")
+            Text("锁定后，对应 AI 域名会固定走所选节点，不受主界面切换节点影响（因此 AI 出口 IP 可能与主出口 IP 不同）。如需随主节点切换，请保持「跟随默认分流」。已自动过滤自动测速组与剩余流量/到期提示等非真实节点。")
         }
     }
 
@@ -431,7 +512,9 @@ struct BanRiskAuditView: View {
     }
 
     private func syncTuningFromStore() {
-        tuning = AntiBanTuning.readState(overrides: currentOverrides, tunnel: tunnelSnapshot)
+        hydrated = false
+        tuning = AntiBanTuning.readState(overrides: profileOverrides, tunnel: tunnelSnapshot)
+        hydrated = true
     }
 
     private func runFullAudit() {
@@ -444,7 +527,7 @@ struct BanRiskAuditView: View {
     private func applyRecommendedTuning() {
         let recommended = AntiBanTuning.recommended(from: tuning)
         tuning = recommended
-        saveTuning(recommended)
+        enqueueSave(recommended)
     }
 
     private func resetAllTuning() {
@@ -457,7 +540,26 @@ struct BanRiskAuditView: View {
             pinnedNodes: [:]
         )
         tuning = cleared
-        saveTuning(cleared)
+        enqueueSave(cleared)
+    }
+
+    private func cleanupLegacyGlobalConflict() {
+        saving = true
+        statusMessage = nil
+        errorMessage = nil
+        var cleaned = AntiBanTuning.stripAIPinningRules(from: globalOverrides)
+        if AntiBanDNSPreset.detect(from: cleaned.nameservers) != .keepConfig {
+            cleaned.nameservers = nil
+        }
+        Task {
+            defer { saving = false }
+            do {
+                try await vpn.saveOverrides(cleaned, profileID: nil)
+                statusMessage = "已清理旧版全局冲突规则，切换其他配置不再报错。"
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 
     private func applySingleRemediation(_ remediation: RiskRemediation) {
@@ -473,31 +575,82 @@ struct BanRiskAuditView: View {
         case .blockQUIC:
             next.blockQUIC = true
         case .pinAINodes:
-            if let preferred = staticNodes.first {
-                next.pinnedNodes[.claude] = next.pinnedNodes[.claude] ?? preferred
-                next.pinnedNodes[.chatGPT] = next.pinnedNodes[.chatGPT] ?? preferred
+            if let preferred = AntiBanTuning.preferredStaticNode(for: selectedProfile) {
+                if next.pinnedNodes[.claude]?.isEmpty != false {
+                    next.pinnedNodes[.claude] = preferred
+                }
+                if next.pinnedNodes[.chatGPT]?.isEmpty != false {
+                    next.pinnedNodes[.chatGPT] = preferred
+                }
             }
         }
         tuning = next
-        saveTuning(next)
+        enqueueSave(next)
+    }
+
+    /// Coalesces rapid toggle/picker changes so edits made right after applying
+    /// recommended settings or right before navigating back are never dropped.
+    private func enqueueSave(_ state: AntiBanTuningState) {
+        if saving {
+            pendingSave = state
+            return
+        }
+        saveTuning(state)
     }
 
     private func saveTuning(_ state: AntiBanTuningState) {
+        guard let profile = selectedProfile else {
+            errorMessage = "请先选择一个配置。"
+            return
+        }
+        let targetProfileID = profile.id
+        let targetProfileName = profile.name
         saving = true
         statusMessage = nil
         errorMessage = nil
-        let tunChanged = AntiBanTuning.applyTunnelOptions(state)
-        let updatedOverrides = AntiBanTuning.apply(state, to: currentOverrides)
+
         Task {
-            defer { saving = false }
+            // Wait briefly if a previous VPN override/connect operation is finishing.
+            var waited = 0
+            while (vpn.busy || vpn.switchingProfile), waited < 20 {
+                try? await Task.sleep(for: .milliseconds(100))
+                waited += 1
+            }
+
+            let tunChanged = AntiBanTuning.applyTunnelOptions(state)
+            let latestProfileOverrides = vpn.library.profiles
+                .first(where: { $0.id == targetProfileID })?.overrides ?? .empty
+            let updatedProfileOverrides = AntiBanTuning.apply(state, to: latestProfileOverrides)
+            let latestGlobal = vpn.library.overrides ?? .empty
+            let shouldCleanGlobal = AntiBanTuning.hasAIPinningRules(in: latestGlobal)
+                || AntiBanDNSPreset.detect(from: latestGlobal.nameservers) != .keepConfig
+            let cleanedGlobal: ConfigurationOverrides = {
+                var next = AntiBanTuning.stripAIPinningRules(from: latestGlobal)
+                if AntiBanDNSPreset.detect(from: next.nameservers) != .keepConfig {
+                    next.nameservers = nil
+                }
+                return next
+            }()
+
             do {
-                try await vpn.saveOverrides(updatedOverrides, profileID: nil)
+                if shouldCleanGlobal {
+                    try await vpn.saveOverrides(cleanedGlobal, profileID: nil)
+                }
+                try await vpn.saveOverrides(updatedProfileOverrides, profileID: targetProfileID)
                 needsReconnectForTUN = tunChanged && vpn.isActive
                 statusMessage = needsReconnectForTUN
-                    ? "覆写已生效；TUN IPv6 参数需重连 VPN 后生效。"
-                    : "防风控配置已保存并应用。"
+                    ? "已保存到「\(targetProfileName)」；TUN IPv6 参数需重连 VPN 后生效。"
+                    : "已将防风控配置保存到「\(targetProfileName)」。"
             } catch {
                 errorMessage = error.localizedDescription
+            }
+
+            saving = false
+            if let nextPending = pendingSave {
+                pendingSave = nil
+                if nextPending != state {
+                    saveTuning(nextPending)
+                }
             }
         }
     }

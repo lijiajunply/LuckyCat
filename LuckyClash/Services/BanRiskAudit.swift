@@ -319,13 +319,12 @@ nonisolated enum BanRiskEvaluator {
 
         // 4. Node stability & IP hopping
         if recentCountries.count >= 2 {
-            score += 18
             findings.append(RiskFinding(
                 id: "ip-hopping",
                 title: "近期出口地区发生跳变",
-                detail: "30 分钟内检测到多个出口地区（\(recentCountries.joined(separator: " → "))）。Claude 对短时间跨国切换 IP 极其敏感，建议为 AI 域名锁定固定节点。",
-                severity: .warning,
-                remediation: .pinAINodes
+                detail: "30 分钟内检测到多个出口地区（\(recentCountries.joined(separator: " → "))）。Claude 对短时间跨国切换 IP 较敏感，使用期间建议尽量保持同一地区节点；如需强固定可在下方手动设置独立节点。",
+                severity: .advisory,
+                remediation: nil
             ))
         }
         if let profile, profile.usesDynamicSwitching {

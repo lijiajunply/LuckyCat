@@ -246,9 +246,42 @@ nonisolated enum AntiBanTuning {
         return next
     }
 
+    /// Returns a copy of `global` with any AI service node-pinning rules removed.
+    /// Pinning rules reference profile-specific node names and must never live
+    /// in global overrides, otherwise switching to another profile crashes Clash.
+    static func stripAIPinningRules(from global: ConfigurationOverrides) -> ConfigurationOverrides {
+        let managedDomains = Set(AIServiceGroup.allCases.flatMap(\.domains).map { $0.lowercased() })
+        var next = global
+        next.prependRules = next.prependRules.filter { rule in
+            guard let parsed = parseDomainSuffixRule(rule) else { return true }
+            return !managedDomains.contains(parsed.domain)
+        }
+        return next
+    }
+
+    static func hasAIPinningRules(in overrides: ConfigurationOverrides) -> Bool {
+        let managedDomains = Set(AIServiceGroup.allCases.flatMap(\.domains).map { $0.lowercased() })
+        return overrides.prependRules.contains { rule in
+            guard let parsed = parseDomainSuffixRule(rule) else { return false }
+            return managedDomains.contains(parsed.domain)
+        }
+    }
+
+    /// Common subscription metadata placeholder node names (traffic remaining,
+    /// expiry date, website banners) that are not real proxy servers.
+    private static let infoNodeKeywords = [
+        "剩余流量", "套餐到期", "到期时间", "距离下次重置", "下次重置", "流量重置",
+        "过期时间", "官网", "网址", "公告", "客服", "群组", "频道", "续费",
+        "traffic", "expire", "remaining", "reset", "website"
+    ]
+
+    static func isInformationalNodeName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return infoNodeKeywords.contains { lower.contains($0) }
+    }
+
     /// Returns candidate static proxy node names from a profile, excluding
-    /// dynamic auto-switching strategy groups so users do not accidentally pin
-    /// AI traffic to a rotating node.
+    /// dynamic auto-switching strategy groups and subscription info banners.
     static func staticNodeNames(for profile: Profile?) -> [String] {
         guard let profile else { return [] }
         let dynamicGroups = Set(
@@ -266,10 +299,24 @@ nonisolated enum AntiBanTuning {
             guard !trimmed.isEmpty,
                   node.type?.lowercased() != "auto",
                   !dynamicGroups.contains(trimmed),
+                  !isInformationalNodeName(trimmed),
                   seen.insert(trimmed).inserted else { continue }
             names.append(trimmed)
         }
         return names
+    }
+
+    /// Picks the best default static node for quick pinning: prefers the
+    /// profile's currently selected node if it is a valid static node.
+    static func preferredStaticNode(for profile: Profile?) -> String? {
+        let candidates = staticNodeNames(for: profile)
+        if let selected = profile?.selectedOutboundName, candidates.contains(selected) {
+            return selected
+        }
+        if let selected = profile?.selectedNode?.name, candidates.contains(selected) {
+            return selected
+        }
+        return candidates.first
     }
 
     private static func pinnedNode(for group: AIServiceGroup, in rules: [String]) -> String? {

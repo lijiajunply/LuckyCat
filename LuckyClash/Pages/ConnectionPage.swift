@@ -507,7 +507,7 @@ struct ConnectionPage: View {
             recentCountries: detection.recentCountryCodes,
             dualStack: dualStack.report,
             services: services.results,
-            overrides: vpn.library.overrides ?? .empty,
+            overrides: profile?.overrides ?? vpn.library.overrides ?? .empty,
             tunnel: TunnelRiskSnapshot.current(),
             profile: profileSnapshot
         )

@@ -89,7 +89,7 @@ struct BanRiskAuditTests {
         #expect(assessment.score >= 80)
         #expect(assessment.findings.contains { $0.id == "ip-region" && $0.severity == .critical })
         #expect(assessment.findings.contains { $0.id == "ipv6-leak" && $0.remediation == .blockIPv6Leak })
-        #expect(assessment.findings.contains { $0.id == "ip-hopping" })
+        #expect(assessment.findings.contains { $0.id == "ip-hopping" && $0.severity == .advisory && $0.remediation == nil })
         #expect(assessment.findings.contains { $0.id == "dynamic-group" })
         #expect(assessment.actionableRemediations.contains(.blockIPv6Leak))
         #expect(assessment.actionableRemediations.contains(.hardenDNS))
@@ -247,5 +247,24 @@ struct BanRiskAuditTests {
         #expect(composed.contains("proxy-server-nameserver"))
         #expect(composed.contains("223.5.5.5"))
         #expect(composed.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"))
+    }
+
+    @Test func filtersSubscriptionInfoNodesAndStripsGlobalPinning() {
+        #expect(AntiBanTuning.isInformationalNodeName("剩余流量：81.33 GB"))
+        #expect(AntiBanTuning.isInformationalNodeName("套餐到期：2026-12-31"))
+        #expect(AntiBanTuning.isInformationalNodeName("官网：example.com"))
+        #expect(!AntiBanTuning.isInformationalNodeName("美国 A1-小火箭"))
+        #expect(!AntiBanTuning.isInformationalNodeName("台湾 05"))
+
+        var global = ConfigurationOverrides.empty
+        global.prependRules = [
+            "DOMAIN-SUFFIX,claude.ai,剩余流量：81.33 GB",
+            "DOMAIN-SUFFIX,openai.com,剩余流量：81.33 GB",
+            "DOMAIN-SUFFIX,mycompany.internal,DIRECT"
+        ]
+        #expect(AntiBanTuning.hasAIPinningRules(in: global))
+        let stripped = AntiBanTuning.stripAIPinningRules(from: global)
+        #expect(!AntiBanTuning.hasAIPinningRules(in: stripped))
+        #expect(stripped.prependRules == ["DOMAIN-SUFFIX,mycompany.internal,DIRECT"])
     }
 }
