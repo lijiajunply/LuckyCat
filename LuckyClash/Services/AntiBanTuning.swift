@@ -78,6 +78,7 @@ nonisolated struct AntiBanTuningState: Equatable, Sendable {
     var dnsPreset: AntiBanDNSPreset
     var enableSniffer: Bool
     var blockQUIC: Bool
+    var blockSTUNLeak: Bool
     /// Maps each AI service group to a pinned static proxy node name.
     /// Absent or empty means "follow default profile rules".
     var pinnedNodes: [AIServiceGroup: String]
@@ -89,6 +90,11 @@ nonisolated struct AntiBanTuningState: Equatable, Sendable {
 
 nonisolated enum AntiBanTuning {
     static let quicRejectRule = "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
+    static let stunRejectRules = [
+        "AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT",
+        "AND,((NETWORK,UDP),(DST-PORT,19302)),REJECT",
+        "DOMAIN-KEYWORD,stun,REJECT"
+    ]
     /// Domestic direct resolvers used for `dns.proxy-server-nameserver` so that
     /// `dns.respect-rules: true` can always resolve proxy node hostnames without
     /// a chicken-and-egg DNS deadlock.
@@ -100,6 +106,11 @@ nonisolated enum AntiBanTuning {
 
     static func isBlockingQUIC(in overrides: ConfigurationOverrides) -> Bool {
         overrides.prependRules.contains { normalizeRule($0) == normalizeRule(quicRejectRule) }
+    }
+
+    static func isBlockingSTUN(in overrides: ConfigurationOverrides) -> Bool {
+        let normalized = Set(overrides.prependRules.map(normalizeRule))
+        return stunRejectRules.allSatisfy { normalized.contains(normalizeRule($0)) }
     }
 
     static func hasSafeDNSHardening(in overrides: ConfigurationOverrides) -> Bool {
@@ -120,6 +131,7 @@ nonisolated enum AntiBanTuning {
         let preset = AntiBanDNSPreset.detect(from: overrides.fallback)
         let sniffer = overrides.sniffer == true
         let quic = isBlockingQUIC(in: overrides)
+        let stun = isBlockingSTUN(in: overrides)
 
         var pinned: [AIServiceGroup: String] = [:]
         for group in AIServiceGroup.allCases {
@@ -134,6 +146,7 @@ nonisolated enum AntiBanTuning {
             dnsPreset: preset,
             enableSniffer: sniffer,
             blockQUIC: quic,
+            blockSTUNLeak: stun,
             pinnedNodes: pinned
         )
     }
@@ -188,10 +201,11 @@ nonisolated enum AntiBanTuning {
             next.sniffer = nil
         }
 
-        // Managed prepend rules (QUIC + AI service pins)
+        // Managed prepend rules (QUIC + STUN + AI service pins)
         let managedDomains = Set(AIServiceGroup.allCases.flatMap(\.domains).map { $0.lowercased() })
+        let managedStaticRules = Set(([quicRejectRule] + stunRejectRules).map(normalizeRule))
         let preserved = next.prependRules.filter { rule in
-            if normalizeRule(rule) == normalizeRule(quicRejectRule) { return false }
+            if managedStaticRules.contains(normalizeRule(rule)) { return false }
             if let parsed = parseDomainSuffixRule(rule), managedDomains.contains(parsed.domain) {
                 return false
             }
@@ -201,6 +215,9 @@ nonisolated enum AntiBanTuning {
         var managed: [String] = []
         if state.blockQUIC {
             managed.append(quicRejectRule)
+        }
+        if state.blockSTUNLeak {
+            managed.append(contentsOf: stunRejectRules)
         }
         for group in AIServiceGroup.allCases {
             guard let node = state.pinnedNodes[group]?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -243,6 +260,7 @@ nonisolated enum AntiBanTuning {
         }
         next.enableSniffer = true
         next.blockQUIC = true
+        next.blockSTUNLeak = true
         return next
     }
 

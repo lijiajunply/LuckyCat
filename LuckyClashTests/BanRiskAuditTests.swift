@@ -117,6 +117,7 @@ struct BanRiskAuditTests {
                 dnsPreset: .keepConfig,
                 enableSniffer: false,
                 blockQUIC: false,
+                blockSTUNLeak: false,
                 pinnedNodes: [.claude: "US-Static-01"]
             )
         )
@@ -127,6 +128,12 @@ struct BanRiskAuditTests {
             dualStack: DualStackReport(
                 ipv4: .init(ip: "73.12.34.56", countryCode: "US", warp: "off", tls: "TLSv1.3"),
                 ipv6: nil,
+                domainExits: [
+                    .claudeWeb: .init(ip: "73.12.34.56", countryCode: "US", warp: "off", tls: "TLSv1.3"),
+                    .anthropicAPI: .init(ip: "73.12.34.56", countryCode: "US", warp: "off", tls: "TLSv1.3"),
+                ],
+                dnsResolver: .init(ip: "1.1.1.1", geo: "United States - Cloudflare"),
+                domesticSTUN: .init(server: "stun.miwifi.com:3478", externalIP: nil, blocked: true),
                 checkedAt: .now
             ),
             services: [
@@ -162,6 +169,7 @@ struct BanRiskAuditTests {
             dnsPreset: .cloudflareDoH,
             enableSniffer: true,
             blockQUIC: true,
+            blockSTUNLeak: true,
             pinnedNodes: [.claude: "US-Res-1", .chatGPT: "JP-Res-2"]
         )
         let applied = AntiBanTuning.apply(state, to: base)
@@ -194,11 +202,13 @@ struct BanRiskAuditTests {
                 dnsPreset: .keepConfig,
                 enableSniffer: false,
                 blockQUIC: false,
+                blockSTUNLeak: false,
                 pinnedNodes: [:]
             ),
             to: applied
         )
         #expect(!AntiBanTuning.isBlockingQUIC(in: cleared))
+        #expect(!AntiBanTuning.isBlockingSTUN(in: cleared))
         #expect(!cleared.prependRules.contains { $0.contains("claude.ai") })
         #expect(cleared.proxyServerNameservers == nil)
         #expect(cleared.fallback == nil)
@@ -247,6 +257,60 @@ struct BanRiskAuditTests {
         #expect(composed.contains("proxy-server-nameserver"))
         #expect(composed.contains("223.5.5.5"))
         #expect(composed.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"))
+        #expect(composed.contains("AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT"))
+        #expect(composed.contains("DOMAIN-KEYWORD,stun,REJECT"))
+    }
+
+    @Test func detectsAnthropicSplitExitsSTUNLeakAndAkileHosting() throws {
+        // Akile LLC reported by ipquery with is_datacenter=false must still be classified as hosting.
+        let akileReport = try OutboundIPSources.parseIpQuery(Data("""
+        {"ip":"103.156.242.195","isp":{"asn":"AS61112","org":"Akile LLC"},\
+        "location":{"country":"Taiwan","country_code":"TW"},\
+        "risk":{"is_mobile":false,"is_vpn":false,"is_tor":false,"is_proxy":false,"is_datacenter":false}}
+        """.utf8))
+        #expect(akileReport.kind == .hosting)
+
+        // ipapi.is nested company & asn objects
+        let ipApiReport = try OutboundIPSources.parseIpApiIs(Data("""
+        {"ip":"103.156.242.195","is_datacenter":true,"is_proxy":false,\
+        "company":{"name":"Akile LLC","type":"hosting"},\
+        "asn":{"asn":61112,"org":"Akile LLC","type":"hosting"},\
+        "location":{"country":"Taiwan","country_code":"TW","timezone":"Asia/Taipei"}}
+        """.utf8))
+        #expect(ipApiReport.kind == .hosting)
+        #expect(ipApiReport.organization == "Akile LLC")
+        #expect(ipApiReport.asn == 61_112)
+        #expect(ipApiReport.countryCode == "TW")
+
+        // Anthropic split exit + domestic STUN leak + DNS region mismatch
+        let ds = DualStackReport(
+            ipv4: .init(ip: "103.156.242.195", countryCode: "TW", warp: "off", tls: "TLSv1.3"),
+            ipv6: nil,
+            domainExits: [
+                .claudeWeb: .init(ip: "185.220.236.140", countryCode: "TW", warp: "off", tls: "TLSv1.3"),
+                .anthropicAPI: .init(ip: "2401:7a40:1079:f02c::1", countryCode: "JP", warp: "off", tls: "TLSv1.3"),
+                .claudePlatform: .init(ip: "2401:7a40:1079:f02c::2", countryCode: "JP", warp: "off", tls: "TLSv1.3"),
+            ],
+            dnsResolver: .init(ip: "162.159.97.124", geo: "Hong Kong - Cloudflare, Inc."),
+            domesticSTUN: .init(server: "stun.miwifi.com:3478", externalIP: "117.82.7.88", blocked: false),
+            checkedAt: .now
+        )
+        #expect(ds.hasAnthropicSplitExit)
+        #expect(ds.hasAnthropicRegionSplit)
+
+        let assessment = BanRiskEvaluator.evaluate(
+            outbound: akileReport,
+            recentCountries: ["TW"],
+            dualStack: ds,
+            services: [:],
+            overrides: .empty,
+            tunnel: TunnelRiskSnapshot(ipv6Mode: "disabled", queryMode: "ipv4-only", bypassPrivate: false),
+            profile: nil
+        )
+        #expect(assessment.level == .high)
+        #expect(assessment.findings.contains { $0.id == "anthropic-split-exit" && $0.severity == .critical })
+        #expect(assessment.findings.contains { $0.id == "stun-leak" && $0.remediation == .blockSTUNLeak })
+        #expect(assessment.findings.contains { $0.id == "dns-region-mismatch" })
     }
 
     @Test func filtersSubscriptionInfoNodesAndStripsGlobalPinning() {

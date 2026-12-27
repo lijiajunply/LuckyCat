@@ -17,6 +17,7 @@ struct BanRiskAuditView: View {
         dnsPreset: .keepConfig,
         enableSniffer: false,
         blockQUIC: false,
+        blockSTUNLeak: false,
         pinnedNodes: [:]
     )
     @State private var saving = false
@@ -287,7 +288,7 @@ struct BanRiskAuditView: View {
     }
 
     private var dualStackAndExitSection: some View {
-        Section("出口与双栈检测") {
+        Section("出口与泄漏深度检测") {
             if let report = detection.report {
                 LabeledContent("主出口 IP") {
                     Text(hideOutboundIP ? "••••••••" : report.ip)
@@ -297,6 +298,9 @@ struct BanRiskAuditView: View {
                 LabeledContent("类型与地区") {
                     let country = report.countryCode.map { "\(report.countryName)（\($0)）" } ?? report.countryName
                     Text("\(report.kind.title) · \(country.isEmpty ? "未知" : country)")
+                }
+                if let org = report.organization, !org.isEmpty {
+                    LabeledContent("所属组织", value: org)
                 }
                 if let score = report.riskScore {
                     LabeledContent("IP 风险分", value: "\(score) / 100")
@@ -326,8 +330,62 @@ struct BanRiskAuditView: View {
                         Text("未连通（无 IPv6 泄漏）").foregroundStyle(.green)
                     }
                 }
+
+                // Per-domain AI exit comparison (catches Anthropic split exits!)
+                let mainIP = detection.report?.ip ?? ds.ipv4?.ip
+                ForEach(AIDomainEndpoint.allCases) { endpoint in
+                    if let trace = ds.domainExits[endpoint] {
+                        let differsFromMain = mainIP != nil && trace.ip != mainIP
+                        let isSplitAnthropic = endpoint.isAnthropic && ds.hasAnthropicSplitExit
+                        LabeledContent(endpoint.rawValue) {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("\(hideOutboundIP ? "••••" : trace.ip)\(trace.countryCode.map { " · \($0)" } ?? "")")
+                                    .font(.platformCaption.monospaced())
+                                    .foregroundStyle(isSplitAnthropic ? .red : (differsFromMain ? .orange : .primary))
+                                if isSplitAnthropic {
+                                    Text("Anthropic 出口分裂（\(trace.isIPv6 ? "IPv6" : "IPv4")）")
+                                        .font(.platformCaption2)
+                                        .foregroundStyle(.red)
+                                } else if differsFromMain {
+                                    Text("与主出口不同")
+                                        .font(.platformCaption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let resolver = ds.dnsResolver {
+                    LabeledContent("DNS 解析器") {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(hideOutboundIP ? "••••" : resolver.ip)
+                                .font(.platformCaption.monospaced())
+                            if !resolver.geo.isEmpty {
+                                Text(resolver.geo)
+                                    .font(.platformCaption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                if let stun = ds.domesticSTUN {
+                    let stunLeaked = stun.externalIP != nil && mainIP != nil && stun.externalIP != mainIP
+                    LabeledContent("STUN / WebRTC") {
+                        if let stunIP = stun.externalIP {
+                            Text(stunLeaked ? "泄漏 \(hideOutboundIP ? "••••" : stunIP)" : "与主出口一致")
+                                .font(.platformCaption.monospaced())
+                                .foregroundStyle(stunLeaked ? .red : .green)
+                        } else {
+                            Text("已拦截 / 无泄漏")
+                                .font(.platformCaption)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                }
             } else {
-                LabeledContent("双栈检测", value: dualStack.isChecking ? "检测中…" : "未检测")
+                LabeledContent("深度出口检测", value: dualStack.isChecking ? "检测中…" : "未检测")
             }
 
             if detection.recentCountryCodes.count >= 2 {
@@ -380,6 +438,14 @@ struct BanRiskAuditView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            Toggle(isOn: $tuning.blockSTUNLeak) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("防 WebRTC / STUN 泄漏")
+                    Text("阻断 UDP 3478 / 19302 与 STUN 域名，防止浏览器暴露真实公网 IP。")
+                        .font(.platformCaption)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             Button {
                 enqueueSave(tuning)
@@ -393,7 +459,7 @@ struct BanRiskAuditView: View {
             }
             .disabled(saving || selectedProfile == nil || !hasUnsavedTuning || vpn.busy || vpn.switchingProfile)
 
-            if tuning.blockIPv6Leak || tuning.hardenDNS || tuning.enableSniffer || tuning.blockQUIC || tuning.hasAnyPinnedNode
+            if tuning.blockIPv6Leak || tuning.hardenDNS || tuning.enableSniffer || tuning.blockQUIC || tuning.blockSTUNLeak || tuning.hasAnyPinnedNode
                 || hasLegacyGlobalConflict {
                 Button("恢复当前配置默认（清除调优）", role: .destructive) {
                     resetAllTuning()
@@ -537,6 +603,7 @@ struct BanRiskAuditView: View {
             dnsPreset: .keepConfig,
             enableSniffer: false,
             blockQUIC: false,
+            blockSTUNLeak: false,
             pinnedNodes: [:]
         )
         tuning = cleared
@@ -574,6 +641,8 @@ struct BanRiskAuditView: View {
             next.enableSniffer = true
         case .blockQUIC:
             next.blockQUIC = true
+        case .blockSTUNLeak:
+            next.blockSTUNLeak = true
         case .pinAINodes:
             if let preferred = AntiBanTuning.preferredStaticNode(for: selectedProfile) {
                 if next.pinnedNodes[.claude]?.isEmpty != false {
@@ -722,6 +791,7 @@ struct BanRiskAuditView: View {
         case .hardenDNS: "一键开启防 DNS 泄漏"
         case .enableSniffer: "一键开启流量嗅探"
         case .blockQUIC: "一键阻断 QUIC"
+        case .blockSTUNLeak: "一键开启防 WebRTC / STUN 泄漏"
         case .pinAINodes: staticNodes.isEmpty ? "请先选择包含静态节点的配置" : "快速锁定 AI 静态节点"
         }
     }

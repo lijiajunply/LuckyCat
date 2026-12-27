@@ -1,20 +1,88 @@
+import Clash
 import Foundation
+import Network
 import Observation
 
-/// Snapshot of a single Cloudflare trace endpoint (IPv4-only or IPv6-only).
+/// Snapshot of a single Cloudflare trace endpoint (IPv4-only, IPv6-only, or per-domain).
 nonisolated struct TraceEndpointReport: Equatable, Sendable {
     let ip: String
     let countryCode: String?
     let warp: String?
     let tls: String?
+
+    var isIPv6: Bool {
+        IPv6Address(ip) != nil
+    }
 }
 
-/// Result of probing both IPv4 and IPv6 egress paths to detect dual-stack
-/// country mismatches or IPv6 direct leaks.
+/// Per-domain exit probe for major AI domains to detect split routing
+/// (e.g. `claude.ai` exiting via TW IPv4 while `api.anthropic.com` exits via JP IPv6).
+nonisolated enum AIDomainEndpoint: String, CaseIterable, Identifiable, Sendable {
+    case claudeWeb = "claude.ai"
+    case anthropicAPI = "api.anthropic.com"
+    case claudePlatform = "platform.claude.com"
+    case chatGPTWeb = "chatgpt.com"
+
+    var id: String { rawValue }
+
+    var isAnthropic: Bool {
+        switch self {
+        case .claudeWeb, .anthropicAPI, .claudePlatform: true
+        case .chatGPTWeb: false
+        }
+    }
+
+    var traceURL: URL {
+        URL(string: "https://\(rawValue)/cdn-cgi/trace")!
+    }
+}
+
+/// DNS recursive resolver egress info reported by edns.ip-api.com.
+nonisolated struct DNSResolverReport: Equatable, Sendable {
+    let ip: String
+    let geo: String
+}
+
+/// Domestic STUN probe result to detect WebRTC / UDP STUN real-IP leaks.
+nonisolated struct STUNLeakReport: Equatable, Sendable {
+    let server: String
+    let externalIP: String?
+    let blocked: Bool
+}
+
+/// Result of probing both IPv4 and IPv6 egress paths, per-domain AI exits,
+/// DNS resolver egress, and domestic STUN leak paths.
 nonisolated struct DualStackReport: Equatable, Sendable {
     let ipv4: TraceEndpointReport?
     let ipv6: TraceEndpointReport?
+    var domainExits: [AIDomainEndpoint: TraceEndpointReport] = [:]
+    var dnsResolver: DNSResolverReport? = nil
+    var domesticSTUN: STUNLeakReport? = nil
     let checkedAt: Date
+
+    /// Distinct exit IPs observed across Anthropic domains (`claude.ai`, `api.anthropic.com`, `platform.claude.com`).
+    var anthropicDistinctIPs: [String] {
+        var seen: Set<String> = []
+        var ordered: [String] = []
+        for endpoint in AIDomainEndpoint.allCases where endpoint.isAnthropic {
+            guard let ip = domainExits[endpoint]?.ip, seen.insert(ip).inserted else { continue }
+            ordered.append(ip)
+        }
+        return ordered
+    }
+
+    var hasAnthropicSplitExit: Bool {
+        anthropicDistinctIPs.count >= 2
+    }
+
+    var hasAnthropicRegionSplit: Bool {
+        let regions = Set(
+            AIDomainEndpoint.allCases
+                .filter(\.isAnthropic)
+                .compactMap { domainExits[$0]?.countryCode }
+        )
+        return regions.count >= 2
+    }
 
     var hasIPv6Leak: Bool {
         guard let ipv6 else { return false }
@@ -37,6 +105,8 @@ nonisolated struct DualStackReport: Equatable, Sendable {
 nonisolated enum DualStackProbe {
     static let ipv4TraceURL = URL(string: "https://1.1.1.1/cdn-cgi/trace")!
     static let ipv6TraceURL = URL(string: "https://[2606:4700:4700::1111]/cdn-cgi/trace")!
+    static let ednsURL = URL(string: "https://edns.ip-api.com/json")!
+    static let domesticSTUNServer = "stun.miwifi.com:3478"
 
     static func check() async -> DualStackReport {
         let config = URLSessionConfiguration.ephemeral
@@ -48,7 +118,81 @@ nonisolated enum DualStackProbe {
 
         async let v4 = fetchTrace(url: ipv4TraceURL, session: session)
         async let v6 = fetchTrace(url: ipv6TraceURL, session: session)
-        return await DualStackReport(ipv4: v4, ipv6: v6, checkedAt: .now)
+        async let domainExits = fetchDomainExits(session: session)
+        async let dnsResolver = fetchDNSResolver(session: session)
+        async let stun = probeDomesticSTUN(server: domesticSTUNServer)
+
+        return await DualStackReport(
+            ipv4: v4,
+            ipv6: v6,
+            domainExits: domainExits,
+            dnsResolver: dnsResolver,
+            domesticSTUN: stun,
+            checkedAt: .now
+        )
+    }
+
+    static func parseDNSResolver(_ data: Data) -> DNSResolverReport? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dns = root["dns"] as? [String: Any],
+              let ip = (dns["ip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ip.isEmpty else { return nil }
+        let geo = (dns["geo"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return DNSResolverReport(ip: ip, geo: geo)
+    }
+
+    static func extractIP(fromExternalAddr addr: String) -> String? {
+        let trimmed = addr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("["), let end = trimmed.firstIndex(of: "]") {
+            let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<end])
+            return IPv6Address(host) != nil ? host : nil
+        }
+        if IPv4Address(trimmed) != nil || IPv6Address(trimmed) != nil {
+            return trimmed
+        }
+        if let colon = trimmed.lastIndex(of: ":") {
+            let host = String(trimmed[..<colon])
+            if IPv4Address(host) != nil { return host }
+        }
+        return nil
+    }
+
+    private static func fetchDomainExits(session: URLSession) async -> [AIDomainEndpoint: TraceEndpointReport] {
+        await withTaskGroup(of: (AIDomainEndpoint, TraceEndpointReport?).self) { group in
+            for endpoint in AIDomainEndpoint.allCases {
+                group.addTask {
+                    (endpoint, await fetchTrace(url: endpoint.traceURL, session: session))
+                }
+            }
+            var result: [AIDomainEndpoint: TraceEndpointReport] = [:]
+            for await (endpoint, trace) in group {
+                if let trace { result[endpoint] = trace }
+            }
+            return result
+        }
+    }
+
+    private static func fetchDNSResolver(session: URLSession) async -> DNSResolverReport? {
+        do {
+            var request = URLRequest(url: ednsURL, timeoutInterval: 6)
+            request.setValue("LuckyClash/1.0", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return parseDNSResolver(data)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func probeDomesticSTUN(server: String) async -> STUNLeakReport? {
+        guard let test = ClashNewSTUNTest() else { return nil }
+        return await withCheckedContinuation { continuation in
+            let bridge = STUNProbeBridge(server: server, test: test, continuation: continuation)
+            bridge.start()
+        }
     }
 
     static func parseTrace(_ body: String) -> TraceEndpointReport? {
@@ -131,6 +275,7 @@ nonisolated enum RiskRemediation: String, Equatable, Sendable {
     case hardenDNS
     case enableSniffer
     case blockQUIC
+    case blockSTUNLeak
     case pinAINodes
 }
 
@@ -175,7 +320,8 @@ nonisolated enum BanRiskEvaluator {
     /// Cloud/hosting providers frequently flagged by AI platforms when used as shared VPN exits.
     private static let highRiskCloudKeywords = [
         "amazon", "aws", "digitalocean", "hetzner", "ovh", "vultr", "linode", "akamai",
-        "alibaba", "aliyun", "tencent", "oracle", "contabo", "choopa", "m247", "datacamp"
+        "alibaba", "aliyun", "tencent", "oracle", "contabo", "choopa", "m247", "datacamp",
+        "akile", "dmit", "misaka", "bage", "hytron", "bandwagon", "nube", "clawcloud"
     ]
 
     static func evaluate(
@@ -245,8 +391,80 @@ nonisolated enum BanRiskEvaluator {
             }
         }
 
-        // 2. Dual-stack IPv4/IPv6 consistency
+        // 2. Dual-stack IPv4/IPv6 consistency, AI multi-domain split exits, DNS resolver & STUN leak
         if let dualStack {
+            if dualStack.hasAnthropicSplitExit {
+                score += dualStack.hasAnthropicRegionSplit ? 38 : 28
+                let summary = AIDomainEndpoint.allCases
+                    .filter(\.isAnthropic)
+                    .compactMap { endpoint -> String? in
+                        guard let trace = dualStack.domainExits[endpoint] else { return nil }
+                        let loc = trace.countryCode ?? "未知"
+                        let proto = trace.isIPv6 ? "IPv6" : "IPv4"
+                        return "\(endpoint.rawValue) → \(loc) \(proto)"
+                    }
+                    .joined(separator: "；")
+                findings.append(RiskFinding(
+                    id: "anthropic-split-exit",
+                    title: "Claude / Anthropic 多域名走了不同出口",
+                    detail: "\(summary)。claude.ai、api.anthropic.com 与 platform.claude.com 出口不一致（常见于机场对不同域名/IPv6做二次分流），极易触发封号。建议更换出口统一的节点，或在下方手动锁定单一静态节点。",
+                    severity: .critical,
+                    remediation: nil
+                ))
+            } else if let mainIP = outbound?.ip ?? dualStack.ipv4?.ip {
+                let mismatched = AIDomainEndpoint.allCases.compactMap { endpoint -> String? in
+                    guard let trace = dualStack.domainExits[endpoint], trace.ip != mainIP else { return nil }
+                    return "\(endpoint.rawValue)（\(trace.countryCode ?? "未知")）"
+                }
+                if !mismatched.isEmpty {
+                    score += 14
+                    findings.append(RiskFinding(
+                        id: "ai-main-exit-mismatch",
+                        title: "AI 域名与主出口使用了不同 IP",
+                        detail: "\(mismatched.joined(separator: "、")) 与主出口（\(mainIP)）不同。如果这是机场后台分流或独立锁定所致，请确认出口地区稳定且受支持。",
+                        severity: .warning,
+                        remediation: nil
+                    ))
+                }
+            }
+
+            if let stun = dualStack.domesticSTUN, let stunIP = stun.externalIP {
+                let mainIP = outbound?.ip ?? dualStack.ipv4?.ip
+                if let mainIP, stunIP != mainIP {
+                    score += 32
+                    findings.append(RiskFinding(
+                        id: "stun-leak",
+                        title: "STUN / WebRTC 暴露了另一公网 IP",
+                        detail: "通过国内 STUN（\(stun.server)）检测到公网 IP \(stunIP)，与当前主出口（\(mainIP)）不同，浏览网页时可能通过 WebRTC 泄漏真实 IP。建议一键阻断 STUN。",
+                        severity: .critical,
+                        remediation: .blockSTUNLeak
+                    ))
+                }
+            } else if !AntiBanTuning.isBlockingSTUN(in: overrides) {
+                score += 5
+                findings.append(RiskFinding(
+                    id: "stun-unblocked",
+                    title: "未阻断 STUN / WebRTC 端口",
+                    detail: "建议开启「防 WebRTC / STUN 泄漏」，拦截 UDP 3478 / 19302 及国内 STUN 域名，防止直连暴露真实 IP。",
+                    severity: .advisory,
+                    remediation: .blockSTUNLeak
+                ))
+            }
+
+            if let resolver = dualStack.dnsResolver,
+               let exitCountry = outbound?.country, !exitCountry.isEmpty,
+               !resolver.geo.isEmpty,
+               !resolver.geo.localizedCaseInsensitiveContains(exitCountry) {
+                score += 8
+                findings.append(RiskFinding(
+                    id: "dns-region-mismatch",
+                    title: "DNS 解析器与出口地区不一致",
+                    detail: "当前 DNS 解析器位于 \(resolver.geo)（\(resolver.ip)），而主出口为 \(outbound?.countryName ?? exitCountry)。属常见 Anycast 现象，但高敏场景建议尽量保持一致。",
+                    severity: .advisory,
+                    remediation: nil
+                ))
+            }
+
             if dualStack.hasIPv6Leak {
                 score += 35
                 let v4Loc = dualStack.ipv4?.countryCode ?? "未知"
@@ -454,5 +672,55 @@ final class DualStackDetection {
             self.report = result
             self.isChecking = false
         }
+    }
+}
+
+private nonisolated final class STUNProbeBridge: NSObject, ClashSTUNTestHandlerProtocol, @unchecked Sendable {
+    private let server: String
+    private let test: ClashSTUNTest
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<STUNLeakReport?, Never>?
+    private var timeoutTask: Task<Void, Never>?
+
+    init(
+        server: String,
+        test: ClashSTUNTest,
+        continuation: CheckedContinuation<STUNLeakReport?, Never>
+    ) {
+        self.server = server
+        self.test = test
+        self.continuation = continuation
+    }
+
+    func start() {
+        timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self else { return }
+            self.test.cancel()
+            self.finish(STUNLeakReport(server: self.server, externalIP: nil, blocked: true))
+        }
+        test.start(server, handler: self)
+    }
+
+    func onProgress(_ progress: ClashSTUNTestProgress?) {}
+
+    func onResult(_ result: ClashSTUNTestResult?) {
+        let ip = result.flatMap { DualStackProbe.extractIP(fromExternalAddr: $0.externalAddr) }
+        finish(STUNLeakReport(server: server, externalIP: ip, blocked: ip == nil))
+    }
+
+    func onError(_ message: String?) {
+        finish(STUNLeakReport(server: server, externalIP: nil, blocked: true))
+    }
+
+    private func finish(_ report: STUNLeakReport?) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        let timer = timeoutTask
+        timeoutTask = nil
+        lock.unlock()
+        timer?.cancel()
+        cont?.resume(returning: report)
     }
 }

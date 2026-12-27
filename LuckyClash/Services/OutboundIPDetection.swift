@@ -262,15 +262,21 @@ nonisolated enum OutboundIPSources {
 
     static let sources: [Source] = [
         Source(
+            name: "ipapi.is",
+            url: URL(string: "https://api.ipapi.is/")!,
+            delay: 0,
+            parse: parseIpApiIs
+        ),
+        Source(
             name: "ipquery.io",
             url: URL(string: "https://api.ipquery.io/?format=json")!,
-            delay: 0,
+            delay: 0.4,
             parse: parseIpQuery
         ),
         Source(
             name: "ident.me",
             url: URL(string: "https://ident.me/json")!,
-            delay: 0,
+            delay: 0.6,
             parse: parseIdentMe
         ),
         Source(
@@ -278,12 +284,6 @@ nonisolated enum OutboundIPSources {
             url: URL(string: "https://ipwho.is/")!,
             delay: 1.5,
             parse: parseIpWhoIs
-        ),
-        Source(
-            name: "ipapi.is",
-            url: URL(string: "https://api.ipapi.is/")!,
-            delay: 2.5,
-            parse: parseIpApiIs
         ),
     ]
 
@@ -345,25 +345,44 @@ nonisolated enum OutboundIPSources {
 
     // MARK: - Parsing
 
+    /// Hosting / VPS / cloud provider organization markers that smaller IP
+    /// databases (like ipquery.io) often fail to flag as `is_datacenter`.
+    private static let hostingOrgKeywords = [
+        "akile", "dmit", "misaka", "bage", "hytron", "bandwagon", "it7", "nube",
+        "alice networks", "clawcloud", "racknerd", "vultr", "digitalocean",
+        "hetzner", "ovh", "linode", "akamai", "choopa", "m247", "datacamp",
+        "contabo", "oracle", "amazon", "aws", "google cloud", "microsoft",
+        "alibaba", "aliyun", "tencent", "cloudflare", "fastly", "zenlayer",
+        "leaseweb", "psychz", "quadranet", "colocrossing", "hosthatch",
+        "cloud", "hosting", "datacenter", "data center", "server", "vps"
+    ]
+
+    static func looksLikeHostingOrg(_ org: String?) -> Bool {
+        guard let lower = org?.lowercased(), !lower.isEmpty else { return false }
+        return hostingOrgKeywords.contains { lower.contains($0) }
+    }
+
     static func parseIpQuery(_ data: Data) throws -> OutboundIPReport {
         let json = try object(from: data)
         let location = object(json["location"])
         let isp = object(json["isp"])
         let risk = object(json["risk"])
+        let org = text(isp["org"]) ?? text(isp["isp"])
+        let isHosting = bool(risk["is_datacenter"]) || looksLikeHostingOrg(org)
         return OutboundIPReport(
             ip: try validIP(json["ip"]),
             countryCode: countryCode(location["country_code"]),
             country: text(location["country"]),
             // ipquery reports whether an address is mobile or hosted, but not
-            // whether a remaining address is residential or business; the
-            // former is the only useful inference left.
+            // whether a remaining address is residential or business; guard
+            // against false residential claims for known VPS/cloud orgs.
             kind: kind(
-                hosting: bool(risk["is_datacenter"]),
+                hosting: isHosting,
                 mobile: bool(risk["is_mobile"]),
                 declared: nil,
                 inferResidential: !risk.isEmpty
             ),
-            organization: text(isp["org"]) ?? text(isp["isp"]),
+            organization: org,
             asn: asn(isp["asn"]),
             isProxy: bool(risk["is_proxy"]),
             isVPN: bool(risk["is_vpn"]),
@@ -425,6 +444,13 @@ nonisolated enum OutboundIPSources {
     static func parseIpApiIs(_ data: Data) throws -> OutboundIPReport {
         let json = try object(from: data)
         let location = object(json["location"])
+        let companyObj = object(json["company"])
+        let asnObj = object(json["asn"])
+        let companyName = text(companyObj["name"]) ?? text(json["company"]) ?? text(asnObj["org"])
+        let declaredType = text(companyObj["type"]) ?? text(asnObj["type"])
+        let isHosting = bool(json["is_datacenter"])
+            || declaredType?.lowercased() == "hosting"
+            || looksLikeHostingOrg(companyName)
         let hasRisk = json["is_proxy"] != nil || json["is_vpn"] != nil
             || json["is_tor"] != nil || json["is_abuser"] != nil
             || json["is_datacenter"] != nil
@@ -433,13 +459,13 @@ nonisolated enum OutboundIPSources {
             countryCode: countryCode(location["country_code"]),
             country: text(json["country"]) ?? text(location["country"]),
             kind: kind(
-                hosting: bool(json["is_datacenter"]),
+                hosting: isHosting,
                 mobile: bool(json["is_mobile"]),
-                declared: nil,
+                declared: declaredType,
                 inferResidential: false
             ),
-            organization: text(json["company"]),
-            asn: asn(json["asn"]),
+            organization: companyName,
+            asn: asn(asnObj["asn"]) ?? asn(json["asn"]),
             isProxy: bool(json["is_proxy"]),
             isVPN: bool(json["is_vpn"]),
             isTor: bool(json["is_tor"]),
