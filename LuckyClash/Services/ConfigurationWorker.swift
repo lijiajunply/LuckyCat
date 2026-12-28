@@ -31,19 +31,30 @@ nonisolated enum ConfigurationWorker {
     }
 
     @concurrent static func compose(
-        profileID: UUID, revision: UUID, global: ConfigurationOverrides, profile: ConfigurationOverrides,
-        mode: TrafficMode
+        profileID: UUID,
+        revision: UUID,
+        global: ConfigurationOverrides,
+        profile: ConfigurationOverrides,
+        mode: TrafficMode,
+        moduleRules: [String] = []
     ) async throws -> String {
         let raw = try ClashTunnelStore.load(profileID: profileID, revision: revision)
-        return ClashModeOverride.apply(mode, to: try ClashOverridePipeline.compose(raw, global: global, profile: profile))
+        return ClashModeOverride.apply(
+            mode,
+            to: try ClashOverridePipeline.compose(raw, global: global, profile: profile, moduleRules: moduleRules)
+        )
     }
 
     /// Writes the overridden document under a new revision and returns it.
     @concurrent static func stageEffective(
-        profileID: UUID, revision: UUID, global: ConfigurationOverrides, profile: ConfigurationOverrides
+        profileID: UUID,
+        revision: UUID,
+        global: ConfigurationOverrides,
+        profile: ConfigurationOverrides,
+        moduleRules: [String] = []
     ) async throws -> UUID {
         let raw = try ClashTunnelStore.load(profileID: profileID, revision: revision)
-        let text = try ClashOverridePipeline.compose(raw, global: global, profile: profile)
+        let text = try ClashOverridePipeline.compose(raw, global: global, profile: profile, moduleRules: moduleRules)
         let effective = UUID()
         try ClashTunnelStore.save(text, profileID: profileID, revision: effective)
         return effective

@@ -3,7 +3,7 @@ import Foundation
 
 /// The editable inputs used to generate a custom profile. The generated YAML
 /// is rebuilt when a source configuration is updated.
-struct CustomProfileRecipe: Codable {
+nonisolated struct CustomProfileRecipe: Codable, Equatable, Sendable {
     var sourceProfileIDs: [UUID]
     var manualLinks: String
     var groups: [CustomProfileDraft.Group]
@@ -63,7 +63,7 @@ struct CustomProfileRecipe: Codable {
 }
 
 nonisolated struct CustomProfileDraft {
-    struct Group: Identifiable, Codable {
+    struct Group: Identifiable, Codable, Equatable, Sendable {
         var id = UUID()
         var name: String
         var type: String

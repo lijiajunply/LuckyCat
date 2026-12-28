@@ -48,6 +48,12 @@ final class PrototypeVPN {
     let live: ClashLiveClient
     /// Connections, logs and rates for the network page.
     let network: NetworkStore
+    /// Automatic iCloud sync coordinator.
+    let cloudSync: CloudSyncService
+    /// Local MitM, Rewrite, and Script module coordinator.
+    let mitm: MitMService
+    @ObservationIgnored var syncHotReloadOverride: (() async throws -> Void)?
+    @ObservationIgnored private let libraryFileURL: URL?
     private var libraryLoaded = false
     private(set) var importError: String?
     private(set) var traffic: Traffic?
@@ -136,11 +142,15 @@ final class PrototypeVPN {
     init(
         tunnel: (any TunnelController)? = nil,
         systemProxy: MacSystemProxyService? = nil,
-        proxyDefaults: UserDefaults = .standard
+        proxyDefaults: UserDefaults = .standard,
+        cloudSync: CloudSyncService? = nil,
+        mitm: MitMService? = nil,
+        libraryFileURL: URL? = nil
     ) {
         self.tunnel = tunnel ?? SystemTunnelController()
         self.systemProxy = systemProxy ?? MacSystemProxyService.shared
         self.proxyDefaults = proxyDefaults
+        self.libraryFileURL = libraryFileURL
         self.tunEnabled = proxyDefaults.object(forKey: TunnelNetworkOptions.macTunEnabled) as? Bool ?? true
         self.systemProxyEnabled = proxyDefaults.bool(forKey: TunnelNetworkOptions.macSystemProxyEnabled)
         self.proxyPort = TunnelNetworkOptions.normalizedMacProxyPort(
@@ -151,13 +161,27 @@ final class PrototypeVPN {
         let live = ClashLiveClient()
         self.live = live
         self.network = NetworkStore(live: live)
+        self.cloudSync = cloudSync ?? CloudSyncService()
+        self.mitm = mitm ?? MitMService()
+        self.cloudSync.attachHost(self)
+        attachMitMCallbacks()
     }
     #else
-    init(tunnel: (any TunnelController)? = nil) {
+    init(
+        tunnel: (any TunnelController)? = nil,
+        cloudSync: CloudSyncService? = nil,
+        mitm: MitMService? = nil,
+        libraryFileURL: URL? = nil
+    ) {
         self.tunnel = tunnel ?? SystemTunnelController()
+        self.libraryFileURL = libraryFileURL
         let live = ClashLiveClient()
         self.live = live
         self.network = NetworkStore(live: live)
+        self.cloudSync = cloudSync ?? CloudSyncService()
+        self.mitm = mitm ?? MitMService()
+        self.cloudSync.attachHost(self)
+        attachMitMCallbacks()
         self.network.setTrafficMonitorEnabled(owner: "window", enabled: true)
     }
     #endif
@@ -353,6 +377,11 @@ final class PrototypeVPN {
             if !isActive { updated.selectedProfileID = profileID }
             try updated.save()
             library = updated
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+                origin: .local,
+                changedProfileIDs: [profileID],
+                selectionsChanged: !isActive
+            ))
             discardImport()
             message = warnings.isEmpty ? nil : warnings.joined(separator: " ")
             record("配置已保存")
@@ -378,6 +407,7 @@ final class PrototypeVPN {
         do {
             try updated.save()
             library = updated
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(origin: .local, selectionsChanged: true))
             message = nil
             issue = nil
             record("切换分流模式")
@@ -575,6 +605,13 @@ final class PrototypeVPN {
             else { defaults.removeObject(forKey: key) }
         }
         record("备份已恢复")
+        cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+            origin: .local,
+            changedProfileIDs: Set(restored.profiles.map(\.id)),
+            overridesChanged: true,
+            selectionsChanged: true,
+            preferencesChanged: true
+        ))
     }
 
     func configurationText(for profile: Profile) async throws -> String {
@@ -592,12 +629,14 @@ final class PrototypeVPN {
     private func stageEffectiveConfiguration(
         for profile: Profile, global: ConfigurationOverrides?
     ) async throws -> UUID? {
+        let moduleRules = mitm.enabledModuleRules
         guard profile.resolvedEngine == .clash,
-              (global ?? .empty) != .empty || (profile.overrides ?? .empty) != .empty else { return nil }
+              (global ?? .empty) != .empty || (profile.overrides ?? .empty) != .empty || !moduleRules.isEmpty else { return nil }
         guard let revision = profile.clashRevision else { throw PrototypeError.missingConfiguration }
         return try await ConfigurationWorker.stageEffective(
             profileID: profile.id, revision: revision,
-            global: global ?? .empty, profile: profile.overrides ?? .empty
+            global: global ?? .empty, profile: profile.overrides ?? .empty,
+            moduleRules: moduleRules
         )
     }
 
@@ -666,6 +705,11 @@ final class PrototypeVPN {
             }
         }
         record("配置覆写已保存")
+        cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+            origin: .local,
+            changedProfileIDs: profileID.map { [$0] } ?? [],
+            overridesChanged: profileID == nil
+        ))
         showToast(retainPreviousFiles ? "覆写已保存，系统配置将在下次从 App 连接时更新。" : "覆写已保存", isSuccess: true)
     }
 
@@ -883,6 +927,10 @@ final class PrototypeVPN {
             }
             issue = nil
             record("配置已更新")
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+                origin: .local,
+                changedProfileIDs: [profile.id]
+            ))
         } catch {
             if !installed {
                 ClashTunnelStore.remove(revision: revision)
@@ -1055,6 +1103,7 @@ final class PrototypeVPN {
             do {
                 try updated.save()
                 library = updated
+                cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(origin: .local, selectionsChanged: true))
                 record("切换策略")
             } catch { present(error) }
             return
@@ -1082,6 +1131,7 @@ final class PrototypeVPN {
                 }
                 try updated.save()
                 self.library = updated
+                self.cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(origin: .local, selectionsChanged: true))
                 self.issue = nil
                 self.record(member == nil ? "恢复自动选择" : "切换策略")
                 if UserDefaults.standard.object(forKey: "closeConnectionsOnNodeSwitch") as? Bool ?? true {
@@ -1179,6 +1229,7 @@ final class PrototypeVPN {
         do {
             try updated.save()
             library = updated
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(origin: .local, selectionsChanged: true))
             message = nil
             issue = nil
             record("切换配置")
@@ -1226,6 +1277,10 @@ final class PrototypeVPN {
             message = nil
             issue = nil
             record("配置已删除")
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+                origin: .local,
+                deletedProfileIDs: [profile.id]
+            ))
         } catch {
             present(error)
         }
@@ -1239,6 +1294,10 @@ final class PrototypeVPN {
         do {
             try updated.save()
             library = updated
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+                origin: .local,
+                changedProfileIDs: [profileID]
+            ))
             record("切换自动更新")
         } catch {
             present(error)
@@ -1253,6 +1312,10 @@ final class PrototypeVPN {
         do {
             try updated.save()
             library = updated
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+                origin: .local,
+                changedProfileIDs: [profileID]
+            ))
         } catch { present(error) }
     }
 
@@ -1266,6 +1329,10 @@ final class PrototypeVPN {
         do {
             try updated.save()
             library = updated
+            cloudSync.notifyLocalChange(ProfileLibraryChangeEvent(
+                origin: .local,
+                changedProfileIDs: [profileID]
+            ))
             message = nil
             issue = nil
             record("配置已重命名")
@@ -1628,10 +1695,15 @@ final class PrototypeVPN {
         diagnostics.importTunnelEvents()
         if !libraryLoaded {
             do {
-                library = try ProfileLibrary.load()
+                library = try ProfileLibrary.load(from: libraryFileURL)
                 libraryLoaded = true
             } catch {
                 message = "无法读取本地配置列表。"
+            }
+        }
+        if libraryLoaded && !PlatformEnvironment.isTesting {
+            Task { [cloudSync] in
+                await cloudSync.startIfEnabled()
             }
         }
         #if targetEnvironment(simulator)
@@ -2073,7 +2145,90 @@ final class PrototypeVPN {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self else { break }
                 self.queryExtensionStatus()
+                self.drainMitMEventsFromTunnel()
                 await self.refreshLiveGroups()
+            }
+        }
+    }
+
+    // MARK: - MitM Runtime Bridge
+
+    private func attachMitMCallbacks() {
+        mitm.onConfigurationChanged = { [weak self] rulesChanged in
+            await self?.syncMitMToRuntime(rulesChanged: rulesChanged)
+        }
+        #if os(macOS)
+        MitMCoreCoordinator.shared.onDirectTransaction = { [weak self] tx in
+            Task { @MainActor [weak self] in
+                self?.mitm.appendTransactions([HTTPTransactionRecord(from: tx)])
+            }
+        }
+        MitMCoreCoordinator.shared.onDirectPinningEvent = { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.mitm.recordPinningEvents([event])
+            }
+        }
+        MitMCoreCoordinator.shared.onDirectScriptLog = { [weak self] entry in
+            Task { @MainActor [weak self] in
+                self?.mitm.appendScriptLogs([entry])
+            }
+        }
+        #endif
+    }
+
+    private func syncMitMToRuntime(rulesChanged: Bool) async {
+        #if os(macOS)
+        if isLocalCoreRunning {
+            await MacLocalClashEngine.shared.reloadMitMSnapshot()
+        }
+        #endif
+        if status == .connected, let session = manager?.connection as? NETunnelProviderSession {
+            let request = TunnelMitMMessage.Request(
+                version: TunnelMitMMessage.version,
+                id: UUID(),
+                action: .reloadSnapshot
+            )
+            if let data = try? JSONEncoder().encode(request) {
+                try? tunnel.send(data, through: session) { _ in }
+            }
+        }
+        if rulesChanged, libraryLoaded, !busy, !switchingProfile {
+            try? await saveOverrides(library.overrides ?? .empty, profileID: nil)
+        }
+    }
+
+    private func drainMitMEventsFromTunnel() {
+        guard mitm.configuration.enabled else { return }
+        #if os(macOS)
+        if isLocalCoreRunning { return }
+        #endif
+        guard status == .connected, let session = manager?.connection as? NETunnelProviderSession else { return }
+        let request = TunnelMitMMessage.Request(
+            version: TunnelMitMMessage.version,
+            id: UUID(),
+            action: .drainEvents
+        )
+        guard let data = try? JSONEncoder().encode(request) else { return }
+        try? tunnel.send(data, through: session) { [weak self] response in
+            guard let response else { return }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            guard let reply = try? decoder.decode(TunnelMitMMessage.Reply.self, from: response),
+                  reply.version == TunnelMitMMessage.version,
+                  reply.id == request.id else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let txs = reply.transactions, !txs.isEmpty {
+                    self.mitm.appendTransactions(txs.map(HTTPTransactionRecord.init(from:)))
+                }
+                if let pins = reply.pinningEvents, !pins.isEmpty {
+                    self.mitm.recordPinningEvents(pins)
+                }
+                if let logs = reply.scriptLogs, !logs.isEmpty {
+                    self.mitm.appendScriptLogs(logs)
+                }
             }
         }
     }
@@ -2620,6 +2775,261 @@ final class PrototypeVPN {
             return description
         }
         return "VPN 操作失败（\(nsError.domain) \(nsError.code)）。"
+    }
+}
+
+// MARK: - CloudSyncLibraryHost
+
+extension PrototypeVPN: CloudSyncLibraryHost {
+    var currentLibrary: ProfileLibrary { library }
+    var isLibraryLoaded: Bool { libraryLoaded }
+    var isConnectionActive: Bool { isActive }
+    var activeRunningProfileID: UUID? { isActive ? activeProfileID : nil }
+
+    func loadYAMLForSync(profile: Profile) -> String? {
+        guard profile.resolvedEngine == .clash,
+              let revision = profile.clashRevision ?? profile.selectedNode?.id else {
+            return nil
+        }
+        return try? ClashTunnelStore.load(profileID: profile.id, revision: revision)
+    }
+
+    func loadYAMLForSyncAsync(profile: Profile) async -> String? {
+        guard profile.resolvedEngine == .clash,
+              let revision = profile.clashRevision ?? profile.selectedNode?.id else {
+            return nil
+        }
+        return try? await ConfigurationWorker.load(profileID: profile.id, revision: revision)
+    }
+
+    func applyRemoteProfile(
+        metadata: SyncProfileMetadata,
+        yaml: String,
+        preserveLocalSelections: Bool
+    ) async throws -> Profile {
+        let document = try await ConfigurationWorker.parse(Data(yaml.utf8))
+        let revision = UUID()
+        var effectiveRevision: UUID?
+        var committed = false
+        defer {
+            if !committed {
+                ClashTunnelStore.remove(revision: revision)
+                if let effectiveRevision { ClashTunnelStore.remove(revision: effectiveRevision) }
+            }
+        }
+
+        try await ConfigurationWorker.save(yaml, profileID: metadata.profileID, revision: revision)
+
+        var nodes = document.nodes.map { node in
+            Profile.Node(id: UUID(), name: node.name, endpoint: node.endpoint, type: node.type)
+        }
+        let synthesizedNode = nodes.isEmpty
+        if synthesizedNode {
+            nodes = [Profile.Node(
+                id: UUID(),
+                name: metadata.selectedNodeName ?? "默认策略",
+                endpoint: "由配置决定",
+                type: "auto"
+            )]
+        }
+
+        let existingIndex = library.profiles.firstIndex(where: { $0.id == metadata.profileID })
+        let existing = existingIndex.map { library.profiles[$0] }
+        let preferredNodeName = (preserveLocalSelections ? existing?.selectedNode?.name : nil)
+            ?? metadata.selectedNodeName
+        guard let selected = nodes.first(where: { $0.name == preferredNodeName }) ?? nodes.first else {
+            throw PrototypeError.missingConfiguration
+        }
+
+        var profile = Profile(
+            id: metadata.profileID,
+            name: metadata.name,
+            nodes: nodes,
+            selectedNodeID: selected.id,
+            sourceURL: metadata.sourceURL,
+            rules: nil,
+            engine: .clash,
+            clashRevision: revision,
+            clashGroup: synthesizedNode ? nil : Self.selectableGroup(for: selected, in: document.groups),
+            clashGroups: document.groups,
+            subscription: metadata.subscription,
+            autoUpdate: metadata.autoUpdate ?? true,
+            clashSelectedMember: metadata.clashSelectedMember
+        )
+        profile.updateIntervalOverrideHours = metadata.updateIntervalOverrideHours
+        profile.overrides = metadata.overrides
+        profile.customRecipe = metadata.customRecipe
+
+        if preserveLocalSelections, let existing {
+            let newGroups = Dictionary(document.groups.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            profile.clashSelections = existing.groupSelections.filter { name, member in
+                guard let group = newGroups[name], group.isSelectable || group.canPin else { return false }
+                return group.members.contains(member) || group.usesProviders == true
+            }
+            if let group = existing.clashGroup, let member = profile.clashSelections?[group] {
+                profile.selectGroup(group, member: member)
+            }
+        } else if let group = metadata.clashGroup, !group.isEmpty {
+            profile.clashGroup = group
+        }
+
+        effectiveRevision = try await stageEffectiveConfiguration(for: profile, global: library.overrides)
+        profile.effectiveRevision = effectiveRevision
+
+        var updated = library
+        if let index = updated.profiles.firstIndex(where: { $0.id == metadata.profileID }) {
+            updated.profiles[index] = profile
+        } else {
+            updated.profiles.append(profile)
+            if updated.selectedProfileID == nil && !isActive {
+                updated.selectedProfileID = profile.id
+            }
+        }
+        try updated.save(origin: .remoteSync, to: libraryFileURL)
+        library = updated
+        libraryLoaded = true
+        committed = true
+        clearLatencyResults(for: profile.id)
+
+        if let existing, !isRunningProfile(existing.id) {
+            if let old = existing.clashRevision { ClashTunnelStore.remove(revision: old) }
+            if let old = existing.effectiveRevision { ClashTunnelStore.remove(revision: old) }
+        }
+        record("已应用 iCloud 远端配置")
+        return profile
+    }
+
+    func createConflictCopyProfile(
+        metadata: SyncProfileMetadata,
+        yaml: String,
+        conflictName: String
+    ) async throws -> Profile {
+        var copyMeta = metadata
+        copyMeta.profileID = UUID()
+        copyMeta.name = conflictName
+        return try await applyRemoteProfile(
+            metadata: copyMeta,
+            yaml: yaml,
+            preserveLocalSelections: false
+        )
+    }
+
+    func applyRemoteProfileDeletion(profileID: UUID) async -> Bool {
+        guard let existing = library.profiles.first(where: { $0.id == profileID }) else {
+            return false
+        }
+        if isRunningProfile(profileID) {
+            showToast("云端已删除当前活动配置「\(existing.name)」，断开连接后将同步移除。")
+            return false
+        }
+        var updated = library
+        updated.profiles.removeAll { $0.id == profileID }
+        if updated.selectedProfileID == profileID {
+            updated.selectedProfileID = updated.profiles.first?.id
+        }
+        do {
+            try updated.save(origin: .remoteSync, to: libraryFileURL)
+            library = updated
+            clearLatencyResults(for: profileID)
+            if existing.resolvedEngine == .clash {
+                if let revision = existing.effectiveRevision { ClashTunnelStore.remove(revision: revision) }
+                if let revision = existing.clashRevision { ClashTunnelStore.remove(revision: revision) }
+                for node in existing.nodes { ClashTunnelStore.remove(revision: node.id) }
+            } else {
+                for node in existing.nodes { TunnelSnapshot.remove(revision: node.id) }
+            }
+            record("已同步删除远端移除的配置")
+            return true
+        } catch {
+            present(error)
+            return false
+        }
+    }
+
+    func applyRemoteGlobalOverrides(_ overrides: ConfigurationOverrides?) async throws {
+        let normalized = (overrides == .empty) ? nil : overrides
+        var staged: [UUID: UUID] = [:]
+        var committed = false
+        defer {
+            if !committed {
+                for revision in staged.values { ClashTunnelStore.remove(revision: revision) }
+            }
+        }
+
+        for profile in library.profiles where profile.resolvedEngine == .clash {
+            if let revision = try await stageEffectiveConfiguration(for: profile, global: normalized) {
+                staged[profile.id] = revision
+            }
+        }
+
+        let previous = library
+        var updated = previous
+        updated.overrides = normalized
+        for index in updated.profiles.indices where updated.profiles[index].resolvedEngine == .clash {
+            updated.profiles[index].effectiveRevision = staged[updated.profiles[index].id]
+        }
+        try updated.save(origin: .remoteSync, to: libraryFileURL)
+        library = updated
+        libraryLoaded = true
+        committed = true
+
+        for profile in previous.profiles where !isRunningProfile(profile.id) {
+            if let old = profile.effectiveRevision {
+                ClashTunnelStore.remove(revision: old)
+            }
+        }
+        record("已应用 iCloud 远端全局覆写")
+    }
+
+    func applyRemoteGroupSelections(
+        selectedProfileID: UUID?,
+        trafficMode: TrafficMode,
+        selections: [UUID: [String: String]]
+    ) async throws {
+        var updated = library
+        updated.mode = trafficMode
+        if let selectedProfileID,
+           !isActive,
+           updated.profiles.contains(where: { $0.id == selectedProfileID }) {
+            updated.selectedProfileID = selectedProfileID
+        }
+        for index in updated.profiles.indices {
+            let profileID = updated.profiles[index].id
+            guard let mapping = selections[profileID] else { continue }
+            let groupsByName = Dictionary(
+                (updated.profiles[index].clashGroups ?? []).map { ($0.name, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let filtered = mapping.filter { groupName, member in
+                guard let group = groupsByName[groupName], group.isSelectable || group.canPin else {
+                    return false
+                }
+                return group.members.contains(member) || group.usesProviders == true
+            }
+            updated.profiles[index].clashSelections = filtered
+            if let firstGroup = updated.profiles[index].clashGroup, let member = filtered[firstGroup] {
+                updated.profiles[index].selectGroup(firstGroup, member: member)
+            }
+        }
+        try updated.save(origin: .remoteSync, to: libraryFileURL)
+        library = updated
+        libraryLoaded = true
+        record("已应用 iCloud 策略组选择")
+    }
+
+    func reloadActiveConfigurationForSync() async throws {
+        if let syncHotReloadOverride {
+            try await syncHotReloadOverride()
+            return
+        }
+        guard isActive, status == .connected,
+              let activeID = activeProfileID,
+              let profile = library.profiles.first(where: { $0.id == activeID }),
+              let node = profile.selectedNode else {
+            return
+        }
+        _ = try await activateProfile(profile, node: node)
+        showToast("已无断网应用 iCloud 同步配置", isSuccess: true)
     }
 }
 

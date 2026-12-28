@@ -44,17 +44,61 @@ struct TuningModeTests {
     @Test func modesPreserveExistingPinsAndApplyIndividualProtections() {
         var current = AntiBanTuning.readState(overrides: .empty, tunnel: .init(ipv6Mode: "config", queryMode: "config", bypassPrivate: false))
         current.pinnedNodes[.chatGPT] = "Existing"
-        let balanced = TuningMode.defaultMode.settings(from: current, node: "Static", ipv6Leak: false)
+        let balanced = TuningMode.defaultMode.settings(from: current, ipv6Leak: false)
         #expect(TuningMode.defaultMode == .balanced)
         #expect(balanced.hardenDNS && balanced.blockSTUNLeak)
         #expect(!balanced.enableSniffer && !balanced.blockIPv6Leak && !balanced.blockQUIC)
-        #expect(balanced.pinnedNodes[.chatGPT] == "Existing")
-        #expect(balanced.pinnedNodes[.claude] == "Static")
-        #expect(TuningMode.balanced.settings(from: current, node: nil, ipv6Leak: true).blockIPv6Leak)
-        let strict = TuningMode.strict.settings(from: current, node: nil, ipv6Leak: false)
+        #expect(balanced.pinnedNodes == current.pinnedNodes)
+        #expect(TuningMode.balanced.settings(from: current, ipv6Leak: true).blockIPv6Leak)
+        let strict = TuningMode.strict.settings(from: current, ipv6Leak: false)
+        #expect(strict.pinnedNodes == current.pinnedNodes)
         #expect(strict.enableSniffer && strict.blockQUIC && strict.blockIPv6Leak)
         #expect(strict.blockSTUNLeak && strict.hardenDNS)
-        #expect(TuningMode.compatible.settings(from: strict, node: "Unused", ipv6Leak: true) == current)
+        #expect(TuningMode.compatible.settings(from: strict, ipv6Leak: true) == current)
+    }
+
+    private func automaticProfile() -> Profile {
+        let japan = Profile.Node(id: UUID(), name: "日本 1", endpoint: "jp.example.com")
+        let singapore = Profile.Node(id: UUID(), name: "新加坡 1", endpoint: "sg.example.com")
+        let group = ClashImportGroup(name: "自动测速", type: "url-test", members: [japan.name, singapore.name])
+        return Profile(id: UUID(), name: "Test", nodes: [japan, singapore], selectedNodeID: japan.id,
+                       engine: .clash, clashGroup: "代理", clashGroups: [group], clashSelectedMember: group.name)
+    }
+
+    @Test(arguments: [TuningMode.balanced, .strict])
+    func automaticGroupNeverPinsLastOrFirstNode(_ mode: TuningMode) async throws {
+        let suite = "TuningTrial.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vpn = TrialVPN()
+        let profile = automaticProfile()
+        vpn.library = ProfileLibrary(profiles: [profile], selectedProfileID: profile.id)
+        let trial = TuningTrial()
+        await trial.apply(mode, vpn: vpn, defaults: defaults, probe: { _ in [.claude: .accessible] }, detectLeak: { false })
+        #expect(trial.failure == nil)
+        let saved = try #require(vpn.saved.first)
+        #expect(!AntiBanTuning.hasAIPinningRules(in: saved))
+        #expect(!saved.prependRules.contains { $0.contains("日本") })
+    }
+
+    @Test func chatGPTSetupRequiresExplicitValidNodeAndPreservesOtherPins() throws {
+        let profile = automaticProfile()
+        let tunnel = TunnelRiskSnapshot(ipv6Mode: "config", queryMode: "config", bypassPrivate: false)
+        var current = AntiBanTuning.readState(overrides: .empty, tunnel: tunnel)
+        current.pinnedNodes[.claude] = "日本 1"
+        for invalid in ["", "自动测速", "已删除"] {
+            #expect(AntiBanTuning.chatGPTPreset(from: current, node: invalid, profile: profile) == nil)
+        }
+        let next = try #require(AntiBanTuning.chatGPTPreset(from: current, node: "新加坡 1", profile: profile))
+        #expect(next.hardenDNS && next.blockIPv6Leak && next.enableSniffer && next.blockQUIC)
+        #expect(next.pinnedNodes == [.claude: "日本 1", .chatGPT: "新加坡 1"])
+        let saved = AntiBanTuning.apply(next, to: .empty)
+        var cleared = next
+        cleared.pinnedNodes.removeAll()
+        let restored = AntiBanTuning.apply(cleared, to: saved)
+        #expect(!AntiBanTuning.hasAIPinningRules(in: restored))
+        #expect(AntiBanTuning.isBlockingQUIC(in: restored))
+        #expect(AntiBanTuning.hasSafeDNSHardening(in: restored))
     }
 
     @Test func repeatedFailureRestoresProfileAndExactTunnelDefaults() async throws {

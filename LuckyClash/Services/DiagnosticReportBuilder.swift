@@ -39,6 +39,14 @@ nonisolated enum DiagnosticReportBuilder {
         pattern: #"(?i)\b((?:ss|ssr|vmess|vless|trojan|hysteria2?|tuic)://)[^\s"'<>]+"#
     )
 
+    private static let pemPrivateKeyPattern = try! NSRegularExpression(
+        pattern: #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"#
+    )
+
+    private static let cookieHeaderPattern = try! NSRegularExpression(
+        pattern: #"(?i)\b((?:set-)?cookie)\s*:\s*[^\r\n]+"#
+    )
+
     static func build(
         records: [DiagnosticRecord],
         memoryFootprintBytes: UInt64? = nil,
@@ -134,6 +142,8 @@ nonisolated enum DiagnosticReportBuilder {
         result = replace(urlQueryPattern, in: result, with: "$1?[REDACTED]")
         result = replace(extraSecretPattern, in: result, with: "$1=[REDACTED]")
         result = replace(shareProxyLinkPattern, in: result, with: "$1[REDACTED]")
+        result = replace(pemPrivateKeyPattern, in: result, with: "[REDACTED-PRIVATE-KEY]")
+        result = replace(cookieHeaderPattern, in: result, with: "$1: [REDACTED]")
         return result
     }
 

@@ -91,6 +91,10 @@ final class ClashEngine: NSObject, @unchecked Sendable {
                     throw Failure.core(message)
                 }
                 try applySelection(groupSelections, globalNode: selectedNode, mode: mode)
+                let mitmOutcome = MitMCoreCoordinator.shared.applyCurrentSnapshot()
+                if !mitmOutcome.applied, let msg = mitmOutcome.message {
+                    Self.log.warning("MitM snapshot apply skipped: \(msg, privacy: .public)")
+                }
                 Self.log.notice("clash core started: \(ClashVersion(), privacy: .public)")
                 completion(nil)
             } catch {
@@ -139,6 +143,7 @@ final class ClashEngine: NSObject, @unchecked Sendable {
             case "", ClashCoreOutcomeCommitted:
                 do {
                     try applySelection(selection.groupSelections, globalNode: selection.node, mode: selection.mode)
+                    _ = MitMCoreCoordinator.shared.applyCurrentSnapshot()
                     finish(.applied)
                 } catch {
                     finish(.restart)
@@ -201,8 +206,52 @@ final class ClashEngine: NSObject, @unchecked Sendable {
 
     func freeMemory(completion: @escaping () -> Void) {
         lifecycle.async {
+            MitMCoreCoordinator.shared.handleMemoryPressure()
             ClashFreeMemory()
             completion()
+        }
+    }
+
+    func handleMitMMessage(
+        _ request: TunnelMitMMessage.Request,
+        completion: @escaping (TunnelMitMMessage.Reply) -> Void
+    ) {
+        lifecycle.async {
+            switch request.action {
+            case .reloadSnapshot:
+                let result = MitMCoreCoordinator.shared.applyCurrentSnapshot()
+                completion(.init(
+                    version: TunnelMitMMessage.version,
+                    id: request.id,
+                    applied: result.applied,
+                    message: result.message,
+                    transactions: nil,
+                    pinningEvents: nil,
+                    scriptLogs: nil
+                ))
+            case .drainEvents:
+                let drained = MitMCoreCoordinator.shared.drainEvents()
+                completion(.init(
+                    version: TunnelMitMMessage.version,
+                    id: request.id,
+                    applied: true,
+                    message: nil,
+                    transactions: drained.transactions,
+                    pinningEvents: drained.pinningEvents,
+                    scriptLogs: drained.scriptLogs
+                ))
+            case .clearCache:
+                MitMCoreCoordinator.shared.handleMemoryPressure()
+                completion(.init(
+                    version: TunnelMitMMessage.version,
+                    id: request.id,
+                    applied: true,
+                    message: nil,
+                    transactions: nil,
+                    pinningEvents: nil,
+                    scriptLogs: nil
+                ))
+            }
         }
     }
 
@@ -238,6 +287,7 @@ final class ClashEngine: NSObject, @unchecked Sendable {
     // MARK: - Core setup
 
     private func stopLocked() {
+        MitMCoreCoordinator.shared.clear()
         memoryPressureMonitor?.cancel()
         memoryPressureMonitor = nil
         stateLock.lock()
@@ -328,6 +378,7 @@ final class ClashEngine: NSObject, @unchecked Sendable {
         collectPreviousEvidence()
         let monitor = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: lifecycle)
         monitor.setEventHandler {
+            MitMCoreCoordinator.shared.handleMemoryPressure()
             if ClashRecordMemoryPressureEvidence(nil) {
                 TunnelDiagnosticEvents.append("PacketTunnel 收到严重内存压力")
             } else {

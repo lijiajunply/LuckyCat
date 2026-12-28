@@ -25,6 +25,7 @@ struct BanRiskAuditView: View {
     @State private var saving = false
     @State private var hydrated = false
     @State private var pendingSave: AntiBanTuningState?
+    @State private var confirmUnpinAll = false
     @State private var showGeneralServices = false
     @State private var statusMessage: String?
     @State private var errorMessage: String?
@@ -100,23 +101,26 @@ struct BanRiskAuditView: View {
     }
 
     var body: some View {
-        PlatformGroupedContent {
-            summarySection
-            modeSection
-            claudeChecklistSection
-            findingsSection
-            aiServicesSection
-            dualStackAndExitSection
-            tuningSection
-            if !staticNodes.isEmpty {
-                aiPinningSection
+        ScrollViewReader { proxy in
+            PlatformGroupedContent {
+                summarySection
+                modeSection
+                claudeChecklistSection
+                findingsSection(proxy: proxy)
+                aiServicesSection
+                dualStackAndExitSection
+                tuningSection
+                if !staticNodes.isEmpty || tuning.hasAnyPinnedNode {
+                    aiPinningSection
+                        .id(RiskRemediation.pinAINodes)
+                }
+                externalVerificationSection
+                generalServicesSection
             }
-            externalVerificationSection
-            generalServicesSection
+            #if !os(macOS)
+            .platformGroupedList()
+            #endif
         }
-        #if !os(macOS)
-        .platformGroupedList()
-        #endif
         .disabled(vpn.tuningTrial.running)
         .navigationTitle("风控检测与调优")
         .platformInlineTitle()
@@ -265,14 +269,11 @@ struct BanRiskAuditView: View {
                 .font(.platformFootnote)
                 .foregroundStyle(.secondary)
             if mode != .compatible {
-                if vpn.library.trafficMode == .rule, let node = AntiBanTuning.preferredStaticNode(for: selectedProfile) {
-                    Text("未锁定的 AI 服务将固定到「\(node)」。")
-                        .font(.platformCaption)
-                } else {
-                    Text("当前没有可用的规则模式静态节点，将保留原有分流。")
-                        .font(.platformCaption)
-                        .foregroundStyle(.orange)
-                }
+                Text(tuning.hasAnyPinnedNode
+                     ? "保留已有的 AI 节点锁定。未锁定的服务继续跟随默认分流。"
+                     : "AI 服务继续跟随默认分流。需要固定出口时，请在下方单独选择节点。")
+                    .font(.platformCaption)
+                    .foregroundStyle(.secondary)
             }
             if let profile = selectedProfile, profile.resolvedEngine == .clash,
                vpn.isRunningProfile(profile.id), vpn.status == .connected || vpn.tuningTrial.running {
@@ -441,7 +442,7 @@ struct BanRiskAuditView: View {
         return ("未发现泄漏", .safe)
     }
 
-    private var findingsSection: some View {
+    private func findingsSection(proxy: ScrollViewProxy) -> some View {
         Section("风险诊断明细") {
             if assessment.findings.isEmpty {
                 Text(isProbing ? "正在收集检测数据…" : "暂无风险项")
@@ -468,10 +469,11 @@ struct BanRiskAuditView: View {
                             .foregroundStyle(.secondary)
                         if let remediation = finding.remediation, finding.severity >= .advisory {
                             Button(remediationButtonTitle(remediation)) {
-                                applySingleRemediation(remediation)
+                                applySingleRemediation(remediation, proxy: proxy)
                             }
                             .font(.platformCaption.weight(.medium))
-                            .disabled(saving || vpn.busy || vpn.switchingProfile)
+                            .disabled(saving || vpn.busy || vpn.switchingProfile
+                                      || (remediation == .pinAINodes && staticNodes.isEmpty && !tuning.hasAnyPinnedNode))
                         }
                     }
                     .padding(.vertical, 2)
@@ -697,7 +699,9 @@ struct BanRiskAuditView: View {
     }
 
     private var aiPinningSection: some View {
-        let currentMainNode = selectedProfile?.selectedOutboundName
+        let currentMainNode = selectedProfile.flatMap { profile in
+            profile.clashGroup.map { vpn.strategyChain(from: $0, profile: profile).last } ?? profile.selectedOutboundName
+        }
         return Section {
             ForEach(AIServiceGroup.allCases) { group in
                 VStack(alignment: .leading, spacing: 4) {
@@ -715,8 +719,8 @@ struct BanRiskAuditView: View {
                             Text("该节点无效或属于订阅信息项，请改选真实节点或「跟随默认分流」。")
                                 .font(.platformCaption2)
                                 .foregroundStyle(.red)
-                        } else if let currentMainNode, pinned != currentMainNode {
-                            Text("独立出口：仅 \(group.title) 走「\(pinned)」，与当前主节点「\(currentMainNode)」出口 IP 不同。")
+                        } else if vpn.library.trafficMode == .rule, let currentMainNode, pinned != currentMainNode {
+                            Text("\(group.title) 已锁定到「\(pinned)」，出口 IP 可能与主节点「\(currentMainNode)」不同。")
                                 .font(.platformCaption2)
                                 .foregroundStyle(.orange)
                         }
@@ -734,10 +738,18 @@ struct BanRiskAuditView: View {
                 }
             }
             .disabled(saving || selectedProfile == nil || !hasUnsavedTuning || vpn.busy || vpn.switchingProfile)
+            if tuning.hasAnyPinnedNode {
+                Button("全部恢复为跟随默认分流") { confirmUnpinAll = true }
+                    .disabled(saving || vpn.busy || vpn.switchingProfile)
+                    .confirmationDialog("解除当前配置的所有 AI 节点锁定？", isPresented: $confirmUnpinAll, titleVisibility: .visible) {
+                        Button("解除全部锁定", role: .destructive) { tuning.pinnedNodes.removeAll() }
+                        Button("取消", role: .cancel) {}
+                    }
+            }
         } header: {
             Text("AI 专用静态节点锁定（仅当前配置）")
         } footer: {
-            Text("锁定后，对应 AI 域名会固定走所选节点，不受主界面切换节点影响（因此 AI 出口 IP 可能与主出口 IP 不同）。如需随主节点切换，请保持「跟随默认分流」。已自动过滤自动测速组与剩余流量/到期提示等非真实节点。")
+            Text("节点锁定仅在规则模式下生效。锁定后，切换主节点不会改变该服务的出口。选择「跟随默认分流」可恢复配置原有的分流规则。")
         }
     }
 
@@ -900,7 +912,7 @@ struct BanRiskAuditView: View {
         }
     }
 
-    private func applySingleRemediation(_ remediation: RiskRemediation) {
+    private func applySingleRemediation(_ remediation: RiskRemediation, proxy: ScrollViewProxy) {
         var next = tuning
         switch remediation {
         case .blockIPv6Leak:
@@ -913,14 +925,8 @@ struct BanRiskAuditView: View {
         case .blockSTUNLeak:
             next.blockSTUNLeak = true
         case .pinAINodes:
-            if let preferred = AntiBanTuning.preferredStaticNode(for: selectedProfile) {
-                if next.pinnedNodes[.claude]?.isEmpty != false {
-                    next.pinnedNodes[.claude] = preferred
-                }
-                if next.pinnedNodes[.chatGPT]?.isEmpty != false {
-                    next.pinnedNodes[.chatGPT] = preferred
-                }
-            }
+            withAnimation { proxy.scrollTo(remediation, anchor: .top) }
+            return
         }
         tuning = next
         enqueueSave(next)
@@ -1064,7 +1070,7 @@ struct BanRiskAuditView: View {
         case .hardenDNS: "一键开启防 DNS 泄漏"
         case .enableSniffer: "一键开启流量嗅探"
         case .blockSTUNLeak: "一键开启防 WebRTC / STUN 泄漏"
-        case .pinAINodes: staticNodes.isEmpty ? "请先选择包含静态节点的配置" : "快速锁定 AI 静态节点"
+        case .pinAINodes: staticNodes.isEmpty && !tuning.hasAnyPinnedNode ? "请先选择包含静态节点的配置" : "选择 AI 服务节点"
         }
     }
 }

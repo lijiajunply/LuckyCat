@@ -1,12 +1,12 @@
 import Foundation
 
 struct Profile: Codable, Identifiable {
-    enum Engine: String, Codable {
+    nonisolated enum Engine: String, Codable, Equatable, Sendable {
         case wireGuard = "wireguard"
         case clash
     }
 
-    struct Subscription: Codable, Equatable {
+    nonisolated struct Subscription: Codable, Equatable, Sendable {
         nonisolated init() {}
 
         var upload: UInt64?
@@ -131,17 +131,20 @@ struct ProfileLibrary: Codable {
 
     var trafficMode: TrafficMode { mode ?? .rule }
 
-    static func load() throws -> Self {
+    static func load(from url: URL? = nil) throws -> Self {
         do {
-            return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
+            return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url ?? file))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return Self()
         }
     }
 
-    func save() throws {
-        try PlatformEnvironment.write(JSONEncoder().encode(self), to: Self.file)
+    func save(origin: ChangeOrigin = .local, to url: URL? = nil) throws {
+        try PlatformEnvironment.write(JSONEncoder().encode(self), to: url ?? Self.file)
+        Self.didSaveHandler?(self, origin)
     }
+
+    @MainActor static var didSaveHandler: ((ProfileLibrary, ChangeOrigin) -> Void)?
 
     private static let file = PlatformEnvironment.applicationSupportDirectory.appending(path: "Profiles.json")
 }

@@ -226,6 +226,10 @@ struct MacProfilesView: View {
     private func nodesContent(_ profile: Profile) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                let banner = CloudSyncProfilesBannerView(vpn: vpn) { detailProfileID = $0 }
+                if banner.hasVisibleBanner {
+                    banner
+                }
                 activeProfileSummaryCard(profile)
 
                 if let groups = profile.clashGroups, !groups.isEmpty {
@@ -549,7 +553,16 @@ struct MacProfilesView: View {
 
     private var libraryContent: some View {
         ScrollView {
-            if vpn.library.profiles.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                let banner = CloudSyncProfilesBannerView(vpn: vpn) { detailProfileID = $0 }
+                if banner.hasVisibleBanner {
+                    banner
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .frame(maxWidth: 1120)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                }
+                if vpn.library.profiles.isEmpty {
                 ContentUnavailableView {
                     Label("选择配置", systemImage: "folder")
                 } description: {
@@ -574,6 +587,7 @@ struct MacProfilesView: View {
                 .padding(20)
                 .frame(maxWidth: 1120)
                 .frame(maxWidth: .infinity, alignment: .top)
+            }
             }
         }
     }

@@ -22,5 +22,9 @@
     <string>用于扫描配置二维码，快速导入订阅或分享链接。</string>
     <key>PrototypeKeychainGroup</key>
     <string>$(AppIdentifierPrefix)com.luckyfish.LuckyClash.WireGuardPrototype</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>remote-notification</string>
+    </array>
 </dict>
 </plist>

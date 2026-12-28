@@ -6,9 +6,9 @@ import UIKit
 #endif
 
 enum AppAppearance {
-    static let modeKey = "appearanceMode"
-    static let accentKey = "appearanceAccentHex"
-    static let defaultAccent = "007AFF"
+    nonisolated static let modeKey = "appearanceMode"
+    nonisolated static let accentKey = "appearanceAccentHex"
+    nonisolated static let defaultAccent = "007AFF"
 
     static func colorScheme(_ mode: String) -> ColorScheme? {
         switch mode {

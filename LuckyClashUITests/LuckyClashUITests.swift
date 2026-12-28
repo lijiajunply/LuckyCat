@@ -135,6 +135,26 @@ final class LuckyClashUITests: XCTestCase {
     }
 
     @MainActor
+    func testChatGPTAssistantOpensFromMitMSettings() {
+        let app = XCUIApplication()
+        app.launch()
+        let settings = app.tabBars.buttons["设置"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let management = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "MitM 与脚本模块")).firstMatch
+        if !management.isHittable { app.swipeUp() }
+        XCTAssertTrue(management.waitForExistence(timeout: 5))
+        management.tap()
+        XCTAssertTrue(app.navigationBars["MitM 与脚本模块"].waitForExistence(timeout: 5))
+        let assistant = app.buttons["Apple Intelligence 与 ChatGPT 接入助手"]
+        for _ in 0..<4 where !assistant.isHittable { app.swipeUp() }
+        XCTAssertTrue(assistant.isHittable)
+        assistant.tap()
+        XCTAssertTrue(app.navigationBars["Apple Intelligence 与 ChatGPT"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["已启用模块"].exists)
+    }
+
+    @MainActor
     func testProxyShareAuthenticationChoice() {
         let app = XCUIApplication()
         app.launch()

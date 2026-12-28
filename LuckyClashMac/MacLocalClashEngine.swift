@@ -113,6 +113,7 @@ nonisolated final class MacLocalClashEngine: @unchecked Sendable {
                         self.runningProfileIDValue = profileID
                         self.activePortValue = port
                     }
+                    _ = MitMCoreCoordinator.shared.applyCurrentSnapshot()
                     continuation.resume()
                 } catch {
                     stopLocked()
@@ -172,6 +173,7 @@ nonisolated final class MacLocalClashEngine: @unchecked Sendable {
                             self.runningProfileIDValue = selection.profileID
                             self.activePortValue = port
                         }
+                        _ = MitMCoreCoordinator.shared.applyCurrentSnapshot()
                         finish(.applied)
                     case ClashCoreOutcomeConfig:
                         finish(.rejected, "内核拒绝新配置，当前连接继续使用原配置。")
@@ -197,7 +199,19 @@ nonisolated final class MacLocalClashEngine: @unchecked Sendable {
     func freeMemory() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             lifecycle.async {
+                MitMCoreCoordinator.shared.handleMemoryPressure()
                 ClashFreeMemory()
+                continuation.resume()
+            }
+        }
+    }
+
+    func reloadMitMSnapshot() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lifecycle.async { [self] in
+                if stateLock.withLock({ self.service != nil }) {
+                    _ = MitMCoreCoordinator.shared.applyCurrentSnapshot()
+                }
                 continuation.resume()
             }
         }
@@ -206,6 +220,7 @@ nonisolated final class MacLocalClashEngine: @unchecked Sendable {
     // MARK: - Internals
 
     private func stopLocked() {
+        MitMCoreCoordinator.shared.clear()
         let (currentService, currentPlatform, currentSocket) = stateLock.withLock {
             let s = self.service
             let p = self.platform

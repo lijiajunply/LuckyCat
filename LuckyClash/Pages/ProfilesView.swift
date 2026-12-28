@@ -29,6 +29,14 @@ struct ProfilesView: View {
         NavigationStack {
             ScrollViewReader { scroll in
                 List {
+                    let banner = CloudSyncProfilesBannerView(vpn: vpn, onShowDetail: onShowDetail)
+                    if banner.hasVisibleBanner {
+                        Section {
+                            banner
+                                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                                .listRowBackground(Color.clear)
+                        }
+                    }
                     if let profile {
                         if let groups = profile.clashGroups, !groups.isEmpty {
                             groupsSection(profile: profile, groups: groups)

@@ -6,6 +6,7 @@ struct MacNetworkView: View {
     @State private var feed = NetworkPage.Feed.connections
     @State private var search = ""
     @State private var selection: String?
+    @State private var selectedTransactionID: UUID?
     @State private var connectionSort = [KeyPathComparator(\ClashConnection.destinationName)]
     @State private var requestSort = [KeyPathComparator(\NetworkStore.ClosedRequest.closedAt, order: .reverse)]
     @State private var logSort = [KeyPathComparator(\ClashLogEntry.date, order: .reverse)]
@@ -49,8 +50,22 @@ struct MacNetworkView: View {
         switch feed {
         case .connections: connections.count
         case .requests: requests.count
+        case .mitm: filteredTransactions.count
         case .logs: logs.count
         }
+    }
+
+    private var filteredTransactions: [HTTPTransactionRecord] {
+        guard !search.isEmpty else { return vpn.mitm.transactions }
+        return vpn.mitm.transactions.filter { tx in
+            "\(tx.method) \(tx.url) \(tx.host) \(tx.outbound) \(tx.matchedRewrite ?? "") \(tx.matchedScript ?? "")"
+                .localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    private var selectedTransaction: HTTPTransactionRecord? {
+        guard let selectedTransactionID else { return nil }
+        return vpn.mitm.transactions.first { $0.id == selectedTransactionID }
     }
 
     /// Enough to enable the button without filtering, sorting and formatting.
@@ -58,12 +73,16 @@ struct MacNetworkView: View {
         switch feed {
         case .connections: !(pausedConnections ?? store.connections).isEmpty
         case .requests: !(pausedRequests ?? store.requests).isEmpty
+        case .mitm: !vpn.mitm.transactions.isEmpty
         case .logs: !(pausedLogs ?? store.logs).isEmpty
         }
     }
 
     private func exportText() -> String {
         if feed == .logs { return logs.map { "\($0.date.ISO8601Format()) [\($0.level.title)] \($0.payload)" }.joined(separator: "\n") }
+        if feed == .mitm {
+            return filteredTransactions.map { "\($0.timestamp.ISO8601Format())\t\($0.method)\t\($0.statusCode ?? 0)\t\($0.url)\t\($0.outbound)\t\($0.durationMs)ms" }.joined(separator: "\n")
+        }
         let values = feed == .connections ? connections : requests.map(\.connection)
         return values.map { "\($0.destinationWithPort)\t\($0.outboundName)\t\($0.ruleSummary)\t↓\($0.download)\t↑\($0.upload)" }.joined(separator: "\n")
     }
@@ -80,6 +99,7 @@ struct MacNetworkView: View {
                     switch feed {
                     case .connections: connectionsTable
                     case .requests: requestsTable
+                    case .mitm: mitmTable
                     case .logs: logsTable
                     }
 
@@ -101,7 +121,7 @@ struct MacNetworkView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 240)
+                    .frame(width: 300)
                 }
 
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -128,16 +148,27 @@ struct MacNetworkView: View {
                 Button("取消", role: .cancel) {}
                 Button("清除", role: .destructive) {
                     if feed == .logs { store.clearLogs(); if paused { pausedLogs = [] } }
+                    else if feed == .mitm { vpn.mitm.clearTransactions(); selectedTransactionID = nil }
                     else { store.clearRequests(); if paused { pausedRequests = [] } }
                 }
             }
-            .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
-                if let detail {
+            .inspector(isPresented: Binding(
+                get: { selection != nil || selectedTransaction != nil },
+                set: { if !$0 { selection = nil; selectedTransactionID = nil } }
+            )) {
+                if let tx = selectedTransaction {
+                    HTTPTransactionDetailView(
+                        transaction: tx,
+                        scriptLogs: vpn.mitm.scriptLogs,
+                        onClose: { selectedTransactionID = nil }
+                    )
+                    .inspectorColumnWidth(min: 340, ideal: 420, max: 560)
+                } else if let detail {
                     ConnectionDetailView(connection: detail, vpn: vpn, isInspector: true, onClose: { selection = nil })
                         .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
                 }
             }
-            .onChange(of: feed) { selection = nil }
+            .onChange(of: feed) { selection = nil; selectedTransactionID = nil }
         }
     }
 
@@ -156,6 +187,7 @@ struct MacNetworkView: View {
             let title = switch feed {
             case .connections: "暂无活跃连接"
             case .requests: "暂无请求历史"
+            case .mitm: "暂无 HTTP 抓包记录"
             case .logs: "暂无内核日志"
             }
             ContentUnavailableView(title, systemImage: "tray")
@@ -260,6 +292,49 @@ struct MacNetworkView: View {
                     .foregroundStyle(.secondary)
             }
             .width(min: 84, ideal: 96, max: 120)
+        }
+        .alternatingRowBackgrounds(.enabled)
+    }
+
+    private var mitmTable: some View {
+        Table(filteredTransactions, selection: $selectedTransactionID) {
+            TableColumn("时间") { tx in
+                Text(tx.timestamp, format: .dateTime.hour().minute().second())
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .width(76)
+            TableColumn("方法") { tx in
+                Text(tx.method)
+                    .font(.caption.weight(.semibold).monospaced())
+            }
+            .width(56)
+            TableColumn("状态") { tx in
+                Text(tx.statusCode.map(String.init) ?? "—")
+                    .monospacedDigit()
+                    .foregroundStyle(tx.statusCode.map { (200..<300).contains($0) ? Color.green : Color.orange } ?? .secondary)
+            }
+            .width(54)
+            TableColumn("URL") { tx in
+                HStack(spacing: 6) {
+                    MacPillBadge(text: "MITM", color: .purple)
+                    Text(tx.url)
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                }
+            }
+            TableColumn("改写 / 脚本") { tx in
+                Text(tx.matchedScript ?? tx.matchedRewrite ?? "—")
+                    .font(.caption)
+                    .foregroundStyle(tx.isModified ? .orange : .secondary)
+            }
+            .width(min: 100, ideal: 150)
+            TableColumn("耗时") { tx in
+                Text("\(tx.durationMs) ms")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .width(72)
         }
         .alternatingRowBackgrounds(.enabled)
     }

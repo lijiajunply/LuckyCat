@@ -132,6 +132,10 @@ final class AIControlService {
             return (try await handleTestNodeLatency(args), nil)
         case "get_overrides":
             return (try handleGetOverrides(args), nil)
+        case "list_mitm_modules":
+            return (handleListMitMModules(), nil)
+        case "get_mitm_script_logs":
+            return (handleGetMitMScriptLogs(args), nil)
 
         // L1 Runtime
         case "connect_vpn":
@@ -225,6 +229,47 @@ final class AIControlService {
         default:
             throw AIControlError.unknownTool("未实现的工具：\(descriptor.name)")
         }
+    }
+
+    private func handleListMitMModules() -> AIJSONValue {
+        let modulesPayload: [AIJSONValue] = vpn.mitm.modules.map { mod in
+            .object([
+                "id": .string(mod.id.uuidString),
+                "name": .string(mod.name),
+                "version": mod.version.map(AIJSONValue.string) ?? .null,
+                "enabled": .bool(mod.enabled),
+                "ruleCount": .int(mod.parsedSummary.ruleCount),
+                "urlRewriteCount": .int(mod.parsedSummary.urlRewriteCount),
+                "headerRewriteCount": .int(mod.parsedSummary.headerRewriteCount),
+                "mapLocalCount": .int(mod.parsedSummary.mapLocalCount),
+                "scriptCount": .int(mod.parsedSummary.scriptCount),
+                "mitmHostCount": .int(mod.parsedSummary.mitmHostCount),
+            ])
+        }
+        return .object([
+            "mitmEnabled": .bool(vpn.mitm.configuration.enabled),
+            "captureTraffic": .bool(vpn.mitm.configuration.captureTraffic),
+            "caTrusted": .bool(vpn.mitm.caTrustStatus.isTrusted),
+            "pinningBypassedHosts": .array(vpn.mitm.configuration.pinningBypassedHosts.map(AIJSONValue.string)),
+            "modules": .array(modulesPayload),
+        ])
+    }
+
+    private func handleGetMitMScriptLogs(_ args: [String: AIJSONValue]) -> AIJSONValue {
+        let limit = min(max(args["limit"]?.intValue ?? 50, 1), 200)
+        let entries: [AIJSONValue] = vpn.mitm.scriptLogs.prefix(limit).map { entry in
+            .object([
+                "timestamp": .string(entry.timestamp.formatted(.iso8601)),
+                "moduleName": .string(entry.moduleName),
+                "scriptName": .string(entry.scriptName),
+                "level": .string(entry.level),
+                "message": .string(AIRedactor.redactLogPayload(entry.message, strict: policy.strictRedaction)),
+            ])
+        }
+        return .object([
+            "count": .int(entries.count),
+            "logs": .array(entries),
+        ])
     }
 
     // MARK: - L0 Handlers

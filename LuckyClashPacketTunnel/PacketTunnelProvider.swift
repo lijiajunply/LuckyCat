@@ -102,6 +102,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        if messageData.count <= 512,
+           let request = try? JSONDecoder().decode(TunnelMitMMessage.Request.self, from: messageData),
+           request.version == TunnelMitMMessage.version {
+            lifecycle.async {
+                guard let clash = self.clash, self.startCompletion == nil else {
+                    completionHandler?(nil)
+                    return
+                }
+                clash.handleMitMMessage(request) { reply in
+                    let encoder = JSONEncoder()
+                    encoder.dateEncodingStrategy = .iso8601
+                    completionHandler?(try? encoder.encode(reply))
+                }
+            }
+            return
+        }
         if messageData.count <= 256,
            let request = try? JSONDecoder().decode(TunnelMemoryMessage.Request.self, from: messageData),
            request.version == TunnelStatusMessage.version, request.freeMemory {

@@ -152,6 +152,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        NSApp.registerForRemoteNotifications()
         Task { @MainActor in
             await Task.yield()
             let hasVisibleMain = NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) }
@@ -167,6 +168,12 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
     }
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        Task { @MainActor [weak self] in
+            await self?.services?.vpn.cloudSync.handleRemoteNotification(userInfo)
+        }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {

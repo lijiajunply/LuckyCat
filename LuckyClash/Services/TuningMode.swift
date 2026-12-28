@@ -18,7 +18,7 @@ nonisolated enum TuningMode: String, CaseIterable, Identifiable {
         }
     }
 
-    func settings(from current: AntiBanTuningState, node: String?, ipv6Leak: Bool) -> AntiBanTuningState {
+    func settings(from current: AntiBanTuningState, ipv6Leak: Bool) -> AntiBanTuningState {
         var next = AntiBanTuning.compatible(from: current)
         guard self != .compatible else { return next }
         next.blockIPv6Leak = self == .strict || ipv6Leak
@@ -27,11 +27,6 @@ nonisolated enum TuningMode: String, CaseIterable, Identifiable {
         next.enableSniffer = self == .strict || current.enableSniffer
         next.blockQUIC = self == .strict
         next.blockSTUNLeak = true
-        if let node, !node.isEmpty {
-            for group in AIServiceGroup.allCases where next.pinnedNodes[group]?.isEmpty != false {
-                next.pinnedNodes[group] = node
-            }
-        }
         return next
     }
 }
@@ -204,7 +199,6 @@ final class TuningTrial {
         let tunnel = TuningTunnelSettings(defaults: defaults)
         let current = AntiBanTuning.readState(overrides: original, tunnel: .current(defaults: defaults))
         let traffic = vpn.library.trafficMode
-        let node = traffic == .rule ? AntiBanTuning.preferredStaticNode(for: profile) : nil
         var candidate: ConfigurationOverrides?
         var writtenTunnel: TuningTunnelSettings?
         do {
@@ -226,7 +220,7 @@ final class TuningTrial {
                 throw ClashLiveFailure.rejected("检测期间配置已变化，请重试。")
             }
             func install(ipv6Leak: Bool) async throws {
-                let settings = mode.settings(from: current, node: node, ipv6Leak: ipv6Leak)
+                let settings = mode.settings(from: current, ipv6Leak: ipv6Leak)
                 let overrides = AntiBanTuning.apply(settings, to: original)
                 let previous = candidate ?? original
                 guard (vpn.library.selectedProfile?.overrides ?? .empty) == previous,

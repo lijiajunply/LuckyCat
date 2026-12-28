@@ -63,7 +63,7 @@ nonisolated enum BackupEncryption {
         }
     }
 
-    private static func deriveKey(password: String, salt: Data, rounds: UInt32) throws -> SymmetricKey {
+    static func deriveKey(password: String, salt: Data, rounds: UInt32 = iterations) throws -> SymmetricKey {
         let pass = Array(password.utf8)
         var derived = Data(count: 32)
         let status = derived.withUnsafeMutableBytes { output in

@@ -48,6 +48,27 @@ struct SettingsPage: View {
 
                 Section("配置与资源") {
                     NavigationLink {
+                        CloudSyncSettingsView(vpn: vpn)
+                    } label: {
+                        HStack {
+                            Label("iCloud 同步", systemImage: "icloud")
+                            Spacer()
+                            if !vpn.cloudSync.unresolvedConflicts.isEmpty {
+                                Text("\(vpn.cloudSync.unresolvedConflicts.count) 个冲突")
+                                    .font(.platformCaption)
+                                    .foregroundStyle(.orange)
+                            } else if vpn.cloudSync.state == .needsPassphrase {
+                                Text("需要口令")
+                                    .font(.platformCaption)
+                                    .foregroundStyle(.orange)
+                            } else if vpn.cloudSync.options.enabled {
+                                Text(vpn.cloudSync.state.title)
+                                    .font(.platformCaption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    NavigationLink {
                         CustomProfileBuilderView(vpn: vpn)
                     } label: {
                         Label("自定义配置", systemImage: "slider.horizontal.3")
@@ -86,6 +107,23 @@ struct SettingsPage: View {
                         ConfigurationOverridesView(vpn: vpn)
                     } label: {
                         Label("全局覆写", systemImage: "slider.horizontal.3")
+                    }
+                    NavigationLink {
+                        MitMManagementView(vpn: vpn)
+                    } label: {
+                        HStack {
+                            Label("MitM 与脚本模块", systemImage: "lock.shield")
+                            Spacer()
+                            if vpn.mitm.configuration.enabled {
+                                Text("已启用")
+                                    .font(.platformCaption)
+                                    .foregroundStyle(.green)
+                            } else if !vpn.mitm.modules.isEmpty {
+                                Text("\(vpn.mitm.modules.filter(\.enabled).count) 个模块")
+                                    .font(.platformCaption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     NavigationLink {
                         StandaloneBanRiskAuditView(vpn: vpn)

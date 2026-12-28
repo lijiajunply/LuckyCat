@@ -309,21 +309,15 @@ nonisolated enum AntiBanTuning {
     /// dynamic auto-switching strategy groups and subscription info banners.
     static func staticNodeNames(for profile: Profile?) -> [String] {
         guard let profile else { return [] }
-        let dynamicGroups = Set(
-            (profile.clashGroups ?? [])
-                .filter {
-                    let kind = $0.type.lowercased()
-                    return ["url-test", "urltest", "load-balance", "loadbalance", "fallback"].contains(kind)
-                }
-                .map(\.name)
-        )
+        let groups = Set((profile.clashGroups ?? []).map(\.name))
         var seen: Set<String> = []
         var names: [String] = []
         for node in profile.nodes {
             let trimmed = node.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
                   node.type?.lowercased() != "auto",
-                  !dynamicGroups.contains(trimmed),
+                  !groups.contains(trimmed),
+                  !trimmed.contains(","),
                   !isInformationalNodeName(trimmed),
                   seen.insert(trimmed).inserted else { continue }
             names.append(trimmed)
@@ -331,17 +325,17 @@ nonisolated enum AntiBanTuning {
         return names
     }
 
-    /// Picks the best default static node for quick pinning: prefers the
-    /// profile's currently selected node if it is a valid static node.
-    @MainActor static func preferredStaticNode(for profile: Profile?) -> String? {
-        let candidates = staticNodeNames(for: profile)
-        if let selected = profile?.selectedOutboundName, candidates.contains(selected) {
-            return selected
-        }
-        if let selected = profile?.selectedNode?.name, candidates.contains(selected) {
-            return selected
-        }
-        return candidates.first
+    /// Only an explicit selection can change the ChatGPT route.
+    @MainActor static func chatGPTPreset(from current: AntiBanTuningState, node: String, profile: Profile) -> AntiBanTuningState? {
+        guard profile.resolvedEngine == .clash, staticNodeNames(for: profile).contains(node) else { return nil }
+        var next = current
+        next.pinnedNodes[.chatGPT] = node
+        next.blockIPv6Leak = true
+        next.hardenDNS = true
+        if next.dnsPreset == .keepConfig { next.dnsPreset = .cloudflareDoH }
+        next.enableSniffer = true
+        next.blockQUIC = true
+        return next
     }
 
     // Only the complete, ordered block written by apply is a service pin.

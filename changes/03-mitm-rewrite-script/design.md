@@ -179,12 +179,12 @@ flowchart TD
 └──────────────────────────────────────────────────────────┘
 ```
 
-### 4.3 「Apple Intelligence / ChatGPT 接入助手」配置引导卡片
+### 4.3 Apple Intelligence 与 ChatGPT 接入助手
 
-结合现有「AI 风控检测与调优」（[BanRiskAuditView.swift](../../LuckyClash/Widgets/Connection/BanRiskAuditView.swift)）扩展场景化向导，把复杂的网络前置条件透明化：
-1. **第 1 步（分流与防泄漏）**：一键绑定 Apple Intelligence / Siri / OpenAI 相关域名到指定纯净静态节点，开启防 DNS/IPv6 泄漏与阻断 QUIC。
-2. **第 2 步（CA 与安全白名单）**：展示 CA 信任状态，自动将已知强 Pinning 的 Apple 核心域名锁定在「禁止 MitM 保护列表」中，防止破坏系统服务。
-3. **第 3 步（导入/启用模块）**：支持用户自行导入/维护 `.sgmodule` / `.lcmodule` 改写模块，实时展示模块命中次数与脚本日志，便于排障。
+从「设置 → MitM 与脚本模块 → 场景向导」打开[接入助手](../../LuckyClash/Widgets/Settings/AppleIntelligenceSetupView.swift)。风控调优模式保留已有节点锁定，未锁定的服务继续跟随默认分流。
+
+- 在规则模式下选择静态节点并点击应用，锁定 ChatGPT / OpenAI 域名，开启 DNS 加固、流量嗅探和 QUIC 阻断。仅使用 IPv4 的隧道设置影响所有配置。
+- 证书和脚本为可选配置。助手展示 CA 信任状态、受保护域名数、已启用模块数和脚本日志入口。仅调整分流不会开启 MitM。
 
 ---
 

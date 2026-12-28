@@ -38,6 +38,7 @@
 - `LuckyClash/MitM/JSScriptRuntime.swift` — `JavaScriptCore` 沙箱、超时控制与 Surge 兼容 API 子集
 - `LuckyClash/MitM/PinningGuard.swift` — 强 Pinning 域名保护列表与自动熔断记录
 - `LuckyClash/Widgets/Settings/MitMManagementView.swift` — MitM 总控、CA 向导、模块管理与白名单管理页面
+- `LuckyClash/Widgets/Settings/AppleIntelligenceSetupView.swift` — Apple Intelligence 与 ChatGPT 接入助手，按用户选择设置分流
 - `LuckyClash/Widgets/Connection/HTTPTransactionDetailView.swift` — 明文 HTTP 请求/响应头与 Body 格式化检查器
 - `LuckyClashTests/MitMAndModuleTests.swift` — 证书、模块解析、Rewrite、JS 沙箱与 Pinning 熔断单测
 
@@ -46,7 +47,6 @@
 - `LuckyClashPacketTunnel/ClashEngine.swift` — 启动与热重载时同步下发 MitM 白名单、Rewrite 规则、CA 引用与脚本桥接回调
 - `LuckyClash/Pages/NetworkPage.swift` — 为已解密请求展示 `MITM` 标记并支持点击查看 `HTTPTransactionDetailView`
 - `LuckyClash/Pages/SettingsPage.swift` — 增加「MitM 与脚本模块」入口
-- `LuckyClash/Widgets/Connection/BanRiskAuditView.swift` — 增加 Apple Intelligence / ChatGPT 场景引导与诊断项
 
 ---
 

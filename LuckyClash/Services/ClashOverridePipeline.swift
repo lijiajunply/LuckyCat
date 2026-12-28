@@ -3,9 +3,12 @@ import Foundation
 
 nonisolated enum ClashOverridePipeline {
     static func compose(
-        _ yaml: String, global: ConfigurationOverrides, profile: ConfigurationOverrides
+        _ yaml: String,
+        global: ConfigurationOverrides,
+        profile: ConfigurationOverrides,
+        moduleRules: [String] = []
     ) throws -> String {
-        guard global != .empty || profile != .empty else { return yaml }
+        guard global != .empty || profile != .empty || !moduleRules.isEmpty else { return yaml }
         var text = yaml
         for patch in [global.patch, profile.patch] where !patch.isEmpty {
             let options = try encode(["patch": patch])
@@ -16,7 +19,14 @@ nonisolated enum ClashOverridePipeline {
             text = result.value
         }
 
-        let before = global.prependRules + profile.prependRules
+        var before: [String] = []
+        var seenBefore: Set<String> = []
+        for rule in moduleRules + global.prependRules + profile.prependRules {
+            let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !seenBefore.contains(trimmed) else { continue }
+            seenBefore.insert(trimmed)
+            before.append(trimmed)
+        }
         let after = global.appendRules + profile.appendRules
         guard !before.isEmpty || !after.isEmpty else { return text }
 

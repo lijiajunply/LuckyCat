@@ -7,6 +7,7 @@ struct NetworkPage: View {
     enum Feed: String, CaseIterable, Identifiable {
         case connections
         case requests
+        case mitm
         case logs
 
         var id: String { rawValue }
@@ -15,6 +16,7 @@ struct NetworkPage: View {
             switch self {
             case .connections: "连接"
             case .requests: "请求"
+            case .mitm: "抓包"
             case .logs: "日志"
             }
         }
@@ -59,6 +61,7 @@ struct NetworkPage: View {
     @State private var pausedLogs: [ClashLogEntry]?
     @State private var changingLogLevel = false
     @State private var selectedConnection: ClashConnection?
+    @State private var selectedTransaction: HTTPTransactionRecord?
     @State private var showingClear = false
     @State private var showingClearRequests = false
     @State private var pausedRequests: [NetworkStore.ClosedRequest]?
@@ -84,6 +87,7 @@ struct NetworkPage: View {
                 switch feed {
                 case .connections: connectionsContent
                 case .requests: requestsContent
+                case .mitm: mitmTransactionsContent
                 case .logs: logsContent
                 }
                 statusSection
@@ -98,6 +102,9 @@ struct NetworkPage: View {
             .toolbar { toolbarContent }
             .sheet(item: $selectedConnection) { connection in
                 ConnectionDetailView(connection: connection, vpn: vpn)
+            }
+            .sheet(item: $selectedTransaction) { transaction in
+                HTTPTransactionDetailView(transaction: transaction, scriptLogs: vpn.mitm.scriptLogs)
             }
             .alert("清除日志？", isPresented: $showingClear) {
                 Button("取消", role: .cancel) {}
@@ -263,10 +270,20 @@ struct NetworkPage: View {
                     )
                     .frame(width: 20)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(connection.destinationWithPort)
-                        .font(.callout)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Text(connection.destinationWithPort)
+                            .font(.callout)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if isMitMDecryptedHost(connection.destinationName) {
+                            Text("MITM")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.purple.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                                .foregroundStyle(.purple)
+                        }
+                    }
                     Text(connectionSubtitle(connection))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -347,6 +364,14 @@ struct NetworkPage: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(request.connection.destinationWithPort).lineLimit(1)
+                            if isMitMDecryptedHost(request.connection.destinationName) {
+                                Text("MITM")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.purple.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                                    .foregroundStyle(.purple)
+                            }
                             Spacer()
                             Text(request.closedAt, format: .dateTime.hour().minute().second())
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -381,6 +406,86 @@ struct NetworkPage: View {
                 "↓ \(ImportSummary.bytes(connection.download)) ↑ \(ImportSummary.bytes(connection.upload))"
             ].joined(separator: "  ")
         }.joined(separator: "\n")
+    }
+
+    // MARK: - MitM HTTP Capture
+
+    private func isMitMDecryptedHost(_ host: String) -> Bool {
+        guard vpn.mitm.configuration.enabled else { return false }
+        let normalized = PinningGuard.normalizeHost(host)
+        return vpn.mitm.transactions.contains { PinningGuard.normalizeHost($0.host) == normalized }
+    }
+
+    private var filteredTransactions: [HTTPTransactionRecord] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return vpn.mitm.transactions }
+        return vpn.mitm.transactions.filter { tx in
+            tx.url.lowercased().contains(query)
+                || tx.host.lowercased().contains(query)
+                || tx.method.lowercased().contains(query)
+                || (tx.matchedRewrite?.lowercased().contains(query) ?? false)
+                || (tx.matchedScript?.lowercased().contains(query) ?? false)
+        }
+    }
+
+    @ViewBuilder private var mitmTransactionsContent: some View {
+        let items = filteredTransactions
+        if items.isEmpty {
+            Section {
+                ContentUnavailableView(
+                    vpn.mitm.configuration.enabled && vpn.mitm.configuration.captureTraffic
+                        ? "暂无 HTTP 抓包记录"
+                        : "未开启 HTTP 抓包",
+                    systemImage: "lock.open.display",
+                    description: Text(
+                        vpn.mitm.configuration.enabled && vpn.mitm.configuration.captureTraffic
+                            ? "命中 MitM 域名白名单的 HTTPS 请求将显示在这里，点击可查看脱敏后的明文头与 Body。"
+                            : "请先在「设置 → MitM 与脚本模块」开启 MitM 解密引擎与 HTTP 抓包记录。"
+                    )
+                )
+            }
+        } else {
+            Section("HTTP 抓包记录 \(items.count)") {
+                ForEach(items) { tx in
+                    Button {
+                        selectedTransaction = tx
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text("MITM")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.purple.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                                    .foregroundStyle(.purple)
+                                Text(tx.method)
+                                    .font(.caption.weight(.semibold).monospaced())
+                                if let status = tx.statusCode {
+                                    Text("\(status)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle((200..<300).contains(status) ? .green : .orange)
+                                }
+                                Spacer()
+                                Text("\(tx.durationMs) ms")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(tx.url)
+                                .font(.caption.monospaced())
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                            if let tag = tx.matchedScript ?? tx.matchedRewrite {
+                                Text("已改写：\(tag)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     // MARK: - Logs
@@ -507,6 +612,16 @@ struct NetworkPage: View {
                 } label: {
                     Image(systemName: pausedRequests == nil ? "ellipsis.circle" : "pause.circle")
                 }.accessibilityLabel("请求历史操作")
+            }
+        case .mitm:
+            ToolbarItem(placement: .platformTrailing) {
+                Button(role: .destructive) {
+                    vpn.mitm.clearTransactions()
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .accessibilityLabel("清除抓包记录")
+                .disabled(vpn.mitm.transactions.isEmpty)
             }
         case .logs:
             ToolbarItem(placement: .platformTrailing) {

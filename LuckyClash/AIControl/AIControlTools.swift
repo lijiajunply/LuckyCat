@@ -129,6 +129,23 @@ nonisolated enum AIControlTools {
                 required: []
             )
         ),
+        AIToolDescriptor(
+            name: "list_mitm_modules",
+            description: "只读查看 MitM 引擎开关状态、已安装 Rewrite/Script 模块摘要与 Pinning 自动熔断域名（不含私钥或证书导出）。",
+            riskLevel: .readOnly,
+            inputSchema: schema(properties: [:], required: [])
+        ),
+        AIToolDescriptor(
+            name: "get_mitm_script_logs",
+            description: "只读查询近期已脱敏的 MitM JavaScript 脚本执行日志。",
+            riskLevel: .readOnly,
+            inputSchema: schema(
+                properties: [
+                    "limit": prop("integer", "可选，返回条数上限，默认 50，最大 200。")
+                ],
+                required: []
+            )
+        ),
 
         // MARK: - L1 Reversible Runtime Controls
         AIToolDescriptor(

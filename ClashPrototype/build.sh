@@ -12,10 +12,13 @@ sdk_revision=c8f2fc1d58bf9ac856a0bf161bc9489591821f45
 adapter_revision=9ba5c2724b68c753d57496c1036f4dfb1587e482
 gomobile_version=v0.1.13
 
-if [ "$(go env GOVERSION)" != go1.26.11 ]; then
-    echo "Put the standalone Go 1.26.11 installation first in PATH." >&2
-    exit 1
-fi
+case "$(go env GOVERSION)" in
+    go1.26.*|go1.27.*) ;;
+    *)
+        echo "Put Go 1.26+ first in PATH (found $(go env GOVERSION))." >&2
+        exit 1
+        ;;
+esac
 
 git clone --quiet --depth 1 --branch "$sdk_tag" https://github.com/ProjectClash/Clash.git "$work_dir/core"
 git init --quiet "$work_dir/adapter"
@@ -29,10 +32,13 @@ test "$(git -C "$work_dir/adapter" rev-parse HEAD)" = "$adapter_revision"
     shasum -a 256 -c "$prototype_dir/sources.sha256"
 )
 
-# Keep the upstream revision pinned and apply the local, reviewable change
-# that permits explicitly requested unauthenticated LAN sharing.
+# Keep the upstream revision pinned and apply the local, reviewable changes:
+# 1. Optional unauthenticated LAN sharing.
+# 2. Whitelisted HTTPS MitM interceptor, native Rewrite engine, and script bridge.
 git -C "$work_dir/core" apply "$prototype_dir/patches/optional_proxy_auth.patch"
 cp "$prototype_dir/patches/optional_proxy_auth_test.go" "$work_dir/core/bind/clash/lucky_proxy_share_test.go"
+git -C "$work_dir/core" apply "$prototype_dir/patches/mitm_interceptor.patch"
+cp "$prototype_dir/patches/mitm_interceptor_test.go" "$work_dir/core/bind/clash/lucky_mitm_test.go"
 
 export GOBIN="$work_dir/bin"
 go install "github.com/sagernet/gomobile/cmd/gomobile@$gomobile_version" "github.com/sagernet/gomobile/cmd/gobind@$gomobile_version"
@@ -81,9 +87,13 @@ xcrun --sdk macosx swiftc -parse-as-library -sdk "$(xcrun --sdk macosx --show-sd
 cat "$work_dir/sdk.sha256"
 
 (
+    cd "$work_dir/core"
+    go test -count=1 -v ./component/mitm/...
+)
+(
     cd "$work_dir/core/bind/clash"
     go test -tags with_gvisor,cmfa,with_quic,no_easytier -count=1 -v \
-        -run '^(TestControlledWireGuardInterop|TestYAMLJSONBridgeOutputIsDeterministic|TestStartSurfacesPacketFlowBridgeDupFailure)$|Test.*ProxyShare' .
+        -run '^(TestControlledWireGuardInterop|TestYAMLJSONBridgeOutputIsDeterministic|TestStartSurfacesPacketFlowBridgeDupFailure)$|Test.*ProxyShare|TestLuckyMitM' .
 )
 
 install_dir="${LUCKYCLASH_CLASH_FRAMEWORK_DIR:-$prototype_dir/../Frameworks}"

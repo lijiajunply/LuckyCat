@@ -1,0 +1,2244 @@
+diff --git a/bind/clash/clash.go b/bind/clash/clash.go
+index e29c6ea..d82c689 100644
+--- a/bind/clash/clash.go
++++ b/bind/clash/clash.go
+@@ -7,6 +7,7 @@ import (
+ 	"runtime/debug"
+ 	"time"
+ 
++	"github.com/ProjectClash/Clash/component/mitm"
+ 	"github.com/ProjectClash/Clash/constant"
+ 	"github.com/ProjectClash/Clash/constant/features"
+ )
+@@ -37,6 +38,7 @@ func GoVersion() string {
+ }
+ 
+ func FreeMemory() {
++	mitm.ClearCertCache()
+ 	dropKeptParse()
+ 	debug.FreeOSMemory()
+ }
+diff --git a/bind/clash/mitm.go b/bind/clash/mitm.go
+new file mode 100644
+index 0000000..e1cd5c1
+--- /dev/null
++++ b/bind/clash/mitm.go
+@@ -0,0 +1,87 @@
++package clash
++
++import (
++	"encoding/json"
++	"errors"
++
++	"github.com/ProjectClash/Clash/component/mitm"
++)
++
++// MitMCallback is implemented on the Swift side to evaluate JavaScriptCore
++// scripts and receive pinning circuit-breaker alerts and captured transactions.
++type MitMCallback interface {
++	EvaluateScript(payloadJSON string) string
++	OnPinningAlert(host string, reason string)
++	OnTransaction(transactionJSON string)
++}
++
++type mitmObserverAdapter struct {
++	cb MitMCallback
++}
++
++func (a mitmObserverAdapter) EvaluateScript(payloadJSON string) string {
++	if a.cb == nil {
++		return ""
++	}
++	return a.cb.EvaluateScript(payloadJSON)
++}
++
++func (a mitmObserverAdapter) OnPinningAlert(host string, reason string) {
++	if a.cb != nil {
++		a.cb.OnPinningAlert(host, reason)
++	}
++}
++
++func (a mitmObserverAdapter) OnTransaction(transactionJSON string) {
++	if a.cb != nil {
++		a.cb.OnTransaction(transactionJSON)
++	}
++}
++
++// ConfigureMitM atomically applies a compiled MitM JSON snapshot and local Root
++// CA PEM pair without restarting the Clash core or VPN tunnel.
++func ConfigureMitM(configJSON string, certPEM string, keyPEM string) error {
++	var cfg mitm.Config
++	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
++		return bridgeSafeError(err)
++	}
++	if !cfg.Enabled {
++		mitm.Clear()
++		return nil
++	}
++	if certPEM == "" || keyPEM == "" {
++		return bridgeSafeError(errors.New("clash: MitM Root CA certificate and key are required"))
++	}
++	if err := mitm.Configure(cfg, certPEM, keyPEM); err != nil {
++		return bridgeSafeError(err)
++	}
++	return nil
++}
++
++// ClearMitM disables MitM and releases all cached leaf certificates.
++func ClearMitM() {
++	mitm.Clear()
++}
++
++// ClearMitMCertCache drops the in-memory leaf certificate LRU cache.
++func ClearMitMCertCache() {
++	mitm.ClearCertCache()
++}
++
++// SetMitMCallback registers or clears the Swift MitM observer callback.
++func SetMitMCallback(callback MitMCallback) {
++	if callback == nil {
++		mitm.SetObserver(nil)
++		return
++	}
++	mitm.SetObserver(mitmObserverAdapter{cb: callback})
++}
++
++// MitMStatusJSON returns current MitM engine metrics encoded as JSON.
++func MitMStatusJSON() string {
++	data, err := json.Marshal(mitm.CurrentStatus())
++	if err != nil {
++		return "{}"
++	}
++	return bridgeSafeString(string(data))
++}
+diff --git a/component/mitm/mitm.go b/component/mitm/mitm.go
+new file mode 100644
+index 0000000..db7813c
+--- /dev/null
++++ b/component/mitm/mitm.go
+@@ -0,0 +1,1560 @@
++package mitm
++
++import (
++	"bufio"
++	"bytes"
++	"container/list"
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/base64"
++	"encoding/json"
++	"encoding/pem"
++	"errors"
++	"fmt"
++	"io"
++	"math/big"
++	"net"
++	"net/http"
++	"net/url"
++	"regexp"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"golang.org/x/net/http2"
++)
++
++const (
++	// MaxCertCacheEntries caps in-memory dynamically signed leaf certificates
++	// to stay well within iOS PacketTunnel's 50 MB Jetsam budget.
++	MaxCertCacheEntries = 64
++
++	// MaxBodyBytes is the hard cap for buffering HTTP bodies for script
++	// inspection (2 MB). Larger responses stream directly without buffering.
++	MaxBodyBytes = 2 * 1024 * 1024
++
++	// MaxPreviewBytes caps captured body preview payloads sent to the UI (64 KB).
++	MaxPreviewBytes = 64 * 1024
++
++	// LeafCertValidityDays sets dynamic leaf cert lifetime (never persisted to disk).
++	LeafCertValidityDays = 30
++
++	// AntiLoopHeader prevents $httpClient subrequests from recursively triggering
++	// MitM script evaluation.
++	AntiLoopHeader = "X-LuckyClash-Subrequest"
++)
++
++// transparent1x1GIF is returned for `reject-img` URL rewrites.
++var transparent1x1GIF = []byte{
++	0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00,
++	0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x21,
++	0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
++	0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44,
++	0x01, 0x00, 0x3b,
++}
++
++// Config matches MitMCompiledSnapshot JSON pushed from Swift.
++type Config struct {
++	Enabled              bool                `json:"enabled"`
++	CaptureTraffic       bool                `json:"captureTraffic"`
++	Hostnames            []string            `json:"hostnames"`
++	ExcludedHostnames    []string            `json:"excludedHostnames"`
++	SkipServerCertVerify bool                `json:"skipServerCertVerify"`
++	URLRewrites          []URLRewriteRule    `json:"urlRewrites"`
++	HeaderRewrites       []HeaderRewriteRule `json:"headerRewrites"`
++	MapLocals            []MapLocalRule      `json:"mapLocals"`
++	Scripts              []ScriptRule        `json:"scripts"`
++}
++
++type URLRewriteRule struct {
++	ID          string `json:"id"`
++	Pattern     string `json:"pattern"`
++	Replacement string `json:"replacement"`
++	Action      string `json:"action"`
++	ModuleName  string `json:"moduleName,omitempty"`
++}
++
++type HeaderRewriteRule struct {
++	ID               string `json:"id"`
++	Scope            string `json:"scope"`
++	Pattern          string `json:"pattern"`
++	Action           string `json:"action"`
++	HeaderName       string `json:"headerName"`
++	MatchValue       string `json:"matchValue,omitempty"`
++	ReplacementValue string `json:"replacementValue,omitempty"`
++	ModuleName       string `json:"moduleName,omitempty"`
++}
++
++type MapLocalRule struct {
++	ID         string            `json:"id"`
++	Pattern    string            `json:"pattern"`
++	DataType   string            `json:"dataType"`
++	Data       string            `json:"data"`
++	StatusCode int               `json:"statusCode"`
++	Headers    map[string]string `json:"headers"`
++	ModuleName string            `json:"moduleName,omitempty"`
++}
++
++type ScriptRule struct {
++	ID             string  `json:"id"`
++	Name           string  `json:"name"`
++	Type           string  `json:"type"`
++	Pattern        string  `json:"pattern"`
++	RequiresBody   bool    `json:"requiresBody"`
++	BinaryBodyMode bool    `json:"binaryBodyMode"`
++	MaxSize        int     `json:"maxSize"`
++	TimeoutSeconds float64 `json:"timeoutSeconds"`
++	ScriptPath     string  `json:"scriptPath,omitempty"`
++	InlineScript   string  `json:"inlineScript,omitempty"`
++	Argument       string  `json:"argument"`
++	ModuleID       string  `json:"moduleID"`
++	ModuleName     string  `json:"moduleName"`
++}
++
++// ScriptEvalRequest is serialized to JSON and passed to Swift JavaScriptCore.
++type ScriptEvalRequest struct {
++	Phase           string            `json:"phase"` // "http-request" | "http-response"
++	ScriptID        string            `json:"scriptId"`
++	ScriptName      string            `json:"scriptName"`
++	ModuleID        string            `json:"moduleId"`
++	ModuleName      string            `json:"moduleName"`
++	ScriptPath      string            `json:"scriptPath,omitempty"`
++	InlineScript    string            `json:"inlineScript,omitempty"`
++	Argument        string            `json:"argument"`
++	TimeoutSeconds  float64           `json:"timeoutSeconds"`
++	BinaryBodyMode  bool              `json:"binaryBodyMode"`
++	RequestID       string            `json:"requestId"`
++	Method          string            `json:"method"`
++	URL             string            `json:"url"`
++	RequestHeaders  map[string]string `json:"requestHeaders"`
++	RequestBodyB64  string            `json:"requestBodyBase64,omitempty"`
++	ResponseStatus  int               `json:"responseStatus,omitempty"`
++	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
++	ResponseBodyB64 string            `json:"responseBodyBase64,omitempty"`
++}
++
++// ScriptEvalResponse is returned from Swift JavaScriptCore.
++type ScriptEvalResponse struct {
++	Modified       bool                     `json:"modified"`
++	Error          string                   `json:"error,omitempty"`
++	URL            string                   `json:"url,omitempty"`
++	Headers        map[string]string        `json:"headers,omitempty"`
++	Status         int                      `json:"status,omitempty"`
++	BodyBase64     *string                  `json:"bodyBase64,omitempty"`
++	ShortCircuit   *ScriptShortCircuitReply `json:"response,omitempty"`
++}
++
++type ScriptShortCircuitReply struct {
++	Status     int               `json:"status"`
++	Headers    map[string]string `json:"headers,omitempty"`
++	BodyBase64 string            `json:"bodyBase64,omitempty"`
++}
++
++// TransactionRecord is emitted when captureTraffic is enabled.
++type TransactionRecord struct {
++	ID                  string            `json:"id"`
++	Timestamp           time.Time         `json:"timestamp"`
++	Method              string            `json:"method"`
++	URL                 string            `json:"url"`
++	Host                string            `json:"host"`
++	StatusCode          *int              `json:"statusCode,omitempty"`
++	DurationMs          int               `json:"durationMs"`
++	Outbound            string            `json:"outbound"`
++	MatchedRewrite      string            `json:"matchedRewrite,omitempty"`
++	MatchedScript       string            `json:"matchedScript,omitempty"`
++	RequestHeaders      map[string]string `json:"requestHeaders"`
++	ResponseHeaders     map[string]string `json:"responseHeaders"`
++	RequestBodyPreview  []byte            `json:"requestBodyPreview,omitempty"`
++	ResponseBodyPreview []byte            `json:"responseBodyPreview,omitempty"`
++}
++
++// Observer receives callbacks from the Go MitM engine (bridged to Swift).
++type Observer interface {
++	EvaluateScript(payloadJSON string) string
++	OnPinningAlert(host string, reason string)
++	OnTransaction(transactionJSON string)
++}
++
++// DialFunc dials an upstream TCP connection through Clash's selected proxy.
++type DialFunc func(ctx context.Context, host string, port uint16) (net.Conn, error)
++
++// Status describes the current engine state for diagnostics.
++type Status struct {
++	Enabled         bool `json:"enabled"`
++	CaptureTraffic  bool `json:"captureTraffic"`
++	HostnameCount   int  `json:"hostnameCount"`
++	CertCacheSize   int  `json:"certCacheSize"`
++	URLRewriteCount int  `json:"urlRewriteCount"`
++	HeaderRuleCount int  `json:"headerRuleCount"`
++	MapLocalCount   int  `json:"mapLocalCount"`
++	ScriptCount     int  `json:"scriptCount"`
++}
++
++var (
++	globalEngine   atomic.Pointer[Engine]
++	globalObserver sync.RWMutex
++	activeObserver Observer
++)
++
++// SetObserver installs the bridge callback handler (nil clears it).
++func SetObserver(obs Observer) {
++	globalObserver.Lock()
++	activeObserver = obs
++	globalObserver.Unlock()
++}
++
++func getObserver() Observer {
++	globalObserver.RLock()
++	obs := activeObserver
++	globalObserver.RUnlock()
++	return obs
++}
++
++// Enabled performs a single atomic load; false means zero overhead on all flows.
++func Enabled() bool {
++	e := globalEngine.Load()
++	return e != nil && e.enabled
++}
++
++// Configure compiles and atomically installs a new MitM engine snapshot.
++func Configure(cfg Config, certPEM, keyPEM string) error {
++	if !cfg.Enabled {
++		Clear()
++		return nil
++	}
++	engine, err := NewEngine(cfg, certPEM, keyPEM)
++	if err != nil {
++		return err
++	}
++	globalEngine.Store(engine)
++	return nil
++}
++
++// Clear disables MitM and releases the leaf certificate cache.
++func Clear() {
++	old := globalEngine.Swap(nil)
++	if old != nil {
++		old.ClearCertCache()
++	}
++}
++
++// ClearCertCache drops cached leaf certificates under memory pressure.
++func ClearCertCache() {
++	if e := globalEngine.Load(); e != nil {
++		e.ClearCertCache()
++	}
++}
++
++// ShouldIntercept checks whether host is eligible for MitM decryption.
++func ShouldIntercept(host string) bool {
++	e := globalEngine.Load()
++	if e == nil || !e.enabled {
++		return false
++	}
++	return e.ShouldIntercept(host)
++}
++
++// HandleTLSConn intercepts a matched TLS connection using the active engine.
++func HandleTLSConn(ctx context.Context, clientConn net.Conn, host string, port uint16, outbound string, dial DialFunc) {
++	e := globalEngine.Load()
++	if e == nil || !e.enabled {
++		_ = clientConn.Close()
++		return
++	}
++	e.HandleTLSConn(ctx, clientConn, host, port, outbound, dial)
++}
++
++// CurrentStatus returns a snapshot of active MitM engine metrics.
++func CurrentStatus() Status {
++	e := globalEngine.Load()
++	if e == nil {
++		return Status{}
++	}
++	return e.Status()
++}
++
++// ValidateHostnamePattern rejects bare `*`, `*.*`, and overly broad wildcards.
++func ValidateHostnamePattern(raw string) (string, bool, error) {
++	trimmed := strings.ToLower(strings.TrimSpace(raw))
++	if trimmed == "" {
++		return "", false, errors.New("mitm: empty hostname")
++	}
++	isExclusion := strings.HasPrefix(trimmed, "-")
++	body := trimmed
++	if isExclusion {
++		body = strings.TrimSpace(trimmed[1:])
++	}
++	if body == "" {
++		return "", false, errors.New("mitm: empty exclusion hostname")
++	}
++	if body == "*" || body == "*.*" || body == ".*" || body == "all" {
++		return "", false, errors.New("mitm: bare wildcard '*' is forbidden")
++	}
++	hostPart := body
++	if idx := strings.LastIndex(body, ":"); idx > 0 && !strings.Contains(body, "]") {
++		if port, err := strconv.Atoi(body[idx+1:]); err != nil || port < 1 || port > 65535 {
++			return "", false, fmt.Errorf("mitm: invalid port in %q", body)
++		}
++		hostPart = body[:idx]
++	}
++	if hostPart == "*" || hostPart == "*.*" || strings.HasSuffix(hostPart, ".*") {
++		return "", false, fmt.Errorf("mitm: overly broad wildcard %q is forbidden", body)
++	}
++	if strings.HasPrefix(hostPart, "*.") {
++		suffix := hostPart[2:]
++		labels := strings.Split(suffix, ".")
++		if len(labels) < 2 {
++			return "", false, fmt.Errorf("mitm: wildcard %q must include at least a second-level domain", body)
++		}
++		for _, l := range labels {
++			if !isValidLabel(l) {
++				return "", false, fmt.Errorf("mitm: invalid domain label in %q", body)
++			}
++		}
++	} else {
++		if strings.Contains(hostPart, "*") {
++			return "", false, fmt.Errorf("mitm: only prefix wildcards are allowed: %q", body)
++		}
++		labels := strings.Split(hostPart, ".")
++		if len(labels) < 2 {
++			return "", false, fmt.Errorf("mitm: invalid hostname %q", body)
++		}
++		for _, l := range labels {
++			if !isValidLabel(l) {
++				return "", false, fmt.Errorf("mitm: invalid domain label in %q", body)
++			}
++		}
++	}
++	return hostPart, isExclusion, nil
++}
++
++func isValidLabel(label string) bool {
++	if len(label) == 0 || len(label) > 63 {
++		return false
++	}
++	if label[0] == '-' || label[len(label)-1] == '-' {
++		return false
++	}
++	for i := 0; i < len(label); i++ {
++		c := label[i]
++		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
++			return false
++		}
++	}
++	return true
++}
++
++type compiledURLRewrite struct {
++	rule  URLRewriteRule
++	regex *regexp.Regexp
++}
++
++type compiledHeaderRewrite struct {
++	rule       HeaderRewriteRule
++	urlRegex   *regexp.Regexp
++	valueRegex *regexp.Regexp
++}
++
++type compiledMapLocal struct {
++	rule  MapLocalRule
++	regex *regexp.Regexp
++	body  []byte
++}
++
++type compiledScript struct {
++	rule  ScriptRule
++	regex *regexp.Regexp
++}
++
++type certCacheEntry struct {
++	host string
++	cert *tls.Certificate
++}
++
++// Engine executes whitelist matching, dynamic leaf signing, native rewrites,
++// HTTP/1.1 & HTTP/2 interception, SSE streaming, and script callbacks.
++type Engine struct {
++	enabled              bool
++	captureTraffic       bool
++	skipServerCertVerify bool
++	allowPatterns        []string
++	excludePatterns      []string
++	urlRewrites          []compiledURLRewrite
++	headerRewrites       []compiledHeaderRewrite
++	mapLocals            []compiledMapLocal
++	scripts              []compiledScript
++
++	caCert *x509.Certificate
++	caKey  any
++
++	certMu    sync.Mutex
++	certOrder *list.List
++	certIndex map[string]*list.Element
++
++	pinMu          sync.RWMutex
++	pinFailureHits map[string]int
++	pinAutoBypass  map[string]bool
++
++	observerOverride Observer
++}
++
++// NewEngine compiles a MitM engine from configuration and Root CA PEM pair.
++func NewEngine(cfg Config, certPEM, keyPEM string) (*Engine, error) {
++	caCert, caKey, err := parseRootCA(certPEM, keyPEM)
++	if err != nil {
++		return nil, err
++	}
++
++	e := &Engine{
++		enabled:              cfg.Enabled,
++		captureTraffic:       cfg.CaptureTraffic,
++		skipServerCertVerify: cfg.SkipServerCertVerify,
++		caCert:               caCert,
++		caKey:                caKey,
++		certOrder:            list.New(),
++		certIndex:            make(map[string]*list.Element, MaxCertCacheEntries),
++		pinFailureHits:       make(map[string]int),
++		pinAutoBypass:        make(map[string]bool),
++	}
++
++	for _, raw := range cfg.Hostnames {
++		hostPattern, isExclusion, err := ValidateHostnamePattern(raw)
++		if err != nil {
++			continue
++		}
++		if isExclusion {
++			e.excludePatterns = append(e.excludePatterns, hostPattern)
++		} else {
++			e.allowPatterns = append(e.allowPatterns, hostPattern)
++		}
++	}
++	for _, raw := range cfg.ExcludedHostnames {
++		hostPattern, _, err := ValidateHostnamePattern(raw)
++		if err != nil {
++			continue
++		}
++		e.excludePatterns = append(e.excludePatterns, hostPattern)
++	}
++
++	for _, r := range cfg.URLRewrites {
++		re, err := regexp.Compile(r.Pattern)
++		if err != nil {
++			continue
++		}
++		e.urlRewrites = append(e.urlRewrites, compiledURLRewrite{rule: r, regex: re})
++	}
++	for _, r := range cfg.HeaderRewrites {
++		re, err := regexp.Compile(r.Pattern)
++		if err != nil {
++			continue
++		}
++		var valRe *regexp.Regexp
++		if strings.EqualFold(r.Action, "header-replace-regex") && r.MatchValue != "" {
++			valRe, err = regexp.Compile(r.MatchValue)
++			if err != nil {
++				continue
++			}
++		}
++		e.headerRewrites = append(e.headerRewrites, compiledHeaderRewrite{
++			rule:       r,
++			urlRegex:   re,
++			valueRegex: valRe,
++		})
++	}
++	for _, r := range cfg.MapLocals {
++		re, err := regexp.Compile(r.Pattern)
++		if err != nil {
++			continue
++		}
++		var body []byte
++		if strings.EqualFold(r.DataType, "base64") {
++			decoded, err := base64.StdEncoding.DecodeString(r.Data)
++			if err != nil {
++				continue
++			}
++			body = decoded
++		} else {
++			body = []byte(r.Data)
++		}
++		e.mapLocals = append(e.mapLocals, compiledMapLocal{rule: r, regex: re, body: body})
++	}
++	for _, s := range cfg.Scripts {
++		if s.Pattern == "" {
++			continue
++		}
++		re, err := regexp.Compile(s.Pattern)
++		if err != nil {
++			continue
++		}
++		e.scripts = append(e.scripts, compiledScript{rule: s, regex: re})
++	}
++
++	return e, nil
++}
++
++// SetObserverOverride sets a per-engine observer (useful in isolated tests).
++func (e *Engine) SetObserverOverride(obs Observer) {
++	e.observerOverride = obs
++}
++
++func (e *Engine) observer() Observer {
++	if e.observerOverride != nil {
++		return e.observerOverride
++	}
++	return getObserver()
++}
++
++// Status reports engine telemetry.
++func (e *Engine) Status() Status {
++	e.certMu.Lock()
++	cacheSize := e.certOrder.Len()
++	e.certMu.Unlock()
++	return Status{
++		Enabled:         e.enabled,
++		CaptureTraffic:  e.captureTraffic,
++		HostnameCount:   len(e.allowPatterns),
++		CertCacheSize:   cacheSize,
++		URLRewriteCount: len(e.urlRewrites),
++		HeaderRuleCount: len(e.headerRewrites),
++		MapLocalCount:   len(e.mapLocals),
++		ScriptCount:     len(e.scripts),
++	}
++}
++
++// ClearCertCache evicts every cached leaf certificate to free memory immediately.
++func (e *Engine) ClearCertCache() {
++	e.certMu.Lock()
++	e.certOrder.Init()
++	e.certIndex = make(map[string]*list.Element, MaxCertCacheEntries)
++	e.certMu.Unlock()
++}
++
++// CertCacheLen returns the number of currently cached leaf certificates.
++func (e *Engine) CertCacheLen() int {
++	e.certMu.Lock()
++	defer e.certMu.Unlock()
++	return e.certOrder.Len()
++}
++
++// ShouldIntercept checks exclusions, runtime pinning circuit breaker, and positive whitelist.
++func (e *Engine) ShouldIntercept(rawHost string) bool {
++	if !e.enabled || len(e.allowPatterns) == 0 {
++		return false
++	}
++	host := normalizeHost(rawHost)
++	if host == "" {
++		return false
++	}
++	e.pinMu.RLock()
++	bypassed := e.pinAutoBypass[host]
++	e.pinMu.RUnlock()
++	if bypassed {
++		return false
++	}
++	for _, pattern := range e.excludePatterns {
++		if matchHostPattern(host, pattern) {
++			return false
++		}
++	}
++	for _, pattern := range e.allowPatterns {
++		if matchHostPattern(host, pattern) {
++			return true
++		}
++	}
++	return false
++}
++
++func normalizeHost(raw string) string {
++	h := strings.ToLower(strings.TrimSpace(raw))
++	h = strings.TrimSuffix(h, ".")
++	if host, _, err := net.SplitHostPort(h); err == nil {
++		h = host
++	}
++	return h
++}
++
++func matchHostPattern(host, pattern string) bool {
++	if pattern == "" || pattern == "*" {
++		return false
++	}
++	if strings.HasPrefix(pattern, "*.") {
++		suffix := pattern[2:]
++		return host == suffix || strings.HasSuffix(host, "."+suffix)
++	}
++	return host == pattern
++}
++
++// LeafCertificate returns a cached or newly signed ECDSA P-256 leaf cert for host.
++func (e *Engine) LeafCertificate(rawHost string) (*tls.Certificate, error) {
++	host := normalizeHost(rawHost)
++	if host == "" {
++		return nil, errors.New("mitm: empty host for leaf certificate")
++	}
++
++	e.certMu.Lock()
++	if elem, ok := e.certIndex[host]; ok {
++		e.certOrder.MoveToFront(elem)
++		cert := elem.Value.(*certCacheEntry).cert
++		e.certMu.Unlock()
++		return cert, nil
++	}
++	e.certMu.Unlock()
++
++	cert, err := e.signLeafCertificate(host)
++	if err != nil {
++		return nil, err
++	}
++
++	e.certMu.Lock()
++	if elem, ok := e.certIndex[host]; ok {
++		e.certOrder.MoveToFront(elem)
++		existing := elem.Value.(*certCacheEntry).cert
++		e.certMu.Unlock()
++		return existing, nil
++	}
++	elem := e.certOrder.PushFront(&certCacheEntry{host: host, cert: cert})
++	e.certIndex[host] = elem
++	for e.certOrder.Len() > MaxCertCacheEntries {
++		back := e.certOrder.Back()
++		if back == nil {
++			break
++		}
++		e.certOrder.Remove(back)
++		entry := back.Value.(*certCacheEntry)
++		delete(e.certIndex, entry.host)
++	}
++	e.certMu.Unlock()
++	return cert, nil
++}
++
++func (e *Engine) signLeafCertificate(host string) (*tls.Certificate, error) {
++	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		return nil, err
++	}
++	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
++	serial, err := rand.Int(rand.Reader, serialLimit)
++	if err != nil {
++		return nil, err
++	}
++	now := time.Now()
++	tmpl := &x509.Certificate{
++		SerialNumber: serial,
++		Subject: pkix.Name{
++			CommonName:   host,
++			Organization: []string{"LuckyClash"},
++		},
++		NotBefore:             now.Add(-5 * time.Minute),
++		NotAfter:              now.Add(LeafCertValidityDays * 24 * time.Hour),
++		KeyUsage:              x509.KeyUsageDigitalSignature,
++		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++		BasicConstraintsValid: true,
++		IsCA:                  false,
++	}
++	if ip := net.ParseIP(host); ip != nil {
++		tmpl.IPAddresses = []net.IP{ip}
++	} else {
++		tmpl.DNSNames = []string{host}
++	}
++
++	der, err := x509.CreateCertificate(rand.Reader, tmpl, e.caCert, &leafKey.PublicKey, e.caKey)
++	if err != nil {
++		return nil, err
++	}
++	leafCert, err := x509.ParseCertificate(der)
++	if err != nil {
++		return nil, err
++	}
++	return &tls.Certificate{
++		Certificate: [][]byte{der, e.caCert.Raw},
++		PrivateKey:  leafKey,
++		Leaf:        leafCert,
++	}, nil
++}
++
++func parseRootCA(certPEM, keyPEM string) (*x509.Certificate, any, error) {
++	block, _ := pem.Decode([]byte(certPEM))
++	if block == nil {
++		return nil, nil, errors.New("mitm: invalid Root CA certificate PEM")
++	}
++	cert, err := x509.ParseCertificate(block.Bytes)
++	if err != nil {
++		return nil, nil, fmt.Errorf("mitm: parse Root CA certificate: %w", err)
++	}
++	keyBlock, _ := pem.Decode([]byte(keyPEM))
++	if keyBlock == nil {
++		return nil, nil, errors.New("mitm: invalid Root CA private key PEM")
++	}
++	var key any
++	if k, err := x509.ParsePKCS8PrivateKey(keyBlock.Bytes); err == nil {
++		key = k
++	} else if k, err := x509.ParseECPrivateKey(keyBlock.Bytes); err == nil {
++		key = k
++	} else if k, err := x509.ParsePKCS1PrivateKey(keyBlock.Bytes); err == nil {
++		key = k
++	} else {
++		return nil, nil, errors.New("mitm: unsupported Root CA private key format")
++	}
++	return cert, key, nil
++}
++
++// HandleTLSConn terminates client TLS, serves HTTP/1.1 or HTTP/2, applies rewrites
++// & scripts, and relays upstream through Clash's dial function.
++func (e *Engine) HandleTLSConn(
++	ctx context.Context,
++	clientConn net.Conn,
++	fallbackHost string,
++	port uint16,
++	outbound string,
++	dial DialFunc,
++) {
++	defer clientConn.Close()
++	if port == 0 {
++		port = 443
++	}
++
++	negotiatedHost := normalizeHost(fallbackHost)
++	tlsCfg := &tls.Config{
++		MinVersion: tls.VersionTLS12,
++		NextProtos: []string{"h2", "http/1.1"},
++		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
++			sni := normalizeHost(hello.ServerName)
++			if sni != "" {
++				negotiatedHost = sni
++			}
++			if !e.ShouldIntercept(negotiatedHost) {
++				return nil, fmt.Errorf("mitm: host %q excluded", negotiatedHost)
++			}
++			return e.LeafCertificate(negotiatedHost)
++		},
++	}
++
++	tlsConn := tls.Server(clientConn, tlsCfg)
++	handshakeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
++	err := tlsConn.HandshakeContext(handshakeCtx)
++	cancel()
++	if err != nil {
++		e.handleHandshakeError(negotiatedHost, err)
++		return
++	}
++
++	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
++		e.serveHTTP(w, req, negotiatedHost, port, outbound, dial)
++	})
++
++	state := tlsConn.ConnectionState()
++	if state.NegotiatedProtocol == "h2" {
++		h2Server := &http2.Server{}
++		h2Server.ServeConn(tlsConn, &http2.ServeConnOpts{
++			Context: ctx,
++			Handler: handler,
++		})
++		return
++	}
++
++	// Serve HTTP/1.1 (supporting keep-alive and WebSocket hijack) over the single TLS connection.
++	listener := newSingleConnListener(tlsConn)
++	server := &http.Server{
++		Handler:           handler,
++		ReadHeaderTimeout: 30 * time.Second,
++	}
++	_ = server.Serve(listener)
++}
++
++func (e *Engine) handleHandshakeError(host string, err error) {
++	if err == nil || host == "" {
++		return
++	}
++	msg := err.Error()
++	lower := strings.ToLower(msg)
++	isPinAlert := strings.Contains(lower, "bad certificate") ||
++		strings.Contains(lower, "bad_certificate") ||
++		strings.Contains(lower, "unknown certificate authority") ||
++		strings.Contains(lower, "unknown ca") ||
++		strings.Contains(lower, "unknown_ca") ||
++		strings.Contains(lower, "certificate unknown") ||
++		strings.Contains(lower, "certificate_unknown")
++	if !isPinAlert {
++		return
++	}
++	e.pinMu.Lock()
++	e.pinFailureHits[host]++
++	if e.pinFailureHits[host] >= 2 {
++		e.pinAutoBypass[host] = true
++	}
++	e.pinMu.Unlock()
++	if obs := e.observer(); obs != nil {
++		obs.OnPinningAlert(host, msg)
++	}
++}
++
++func (e *Engine) serveHTTP(
++	w http.ResponseWriter,
++	req *http.Request,
++	defaultHost string,
++	defaultPort uint16,
++	outbound string,
++	dial DialFunc,
++) {
++	started := time.Now()
++	host := req.Host
++	if host == "" {
++		host = defaultHost
++	}
++	fullURL := "https://" + host + req.URL.RequestURI()
++	reqID := randomID()
++
++	// WebSocket upgrade passthrough (zero-copy bidirectional stream).
++	if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
++		e.handleWebSocket(w, req, host, defaultPort, dial)
++		return
++	}
++
++	var matchedRewrite string
++	var matchedScript string
++	var reqBodyPreview []byte
++	var respBodyPreview []byte
++	var respStatus int
++	respHeadersSnapshot := map[string]string{}
++	reqHeadersSnapshot := flattenHeaders(req.Header)
++
++	emitRecord := func() {
++		if !e.captureTraffic {
++			return
++		}
++		obs := e.observer()
++		if obs == nil {
++			return
++		}
++		var statusPtr *int
++		if respStatus > 0 {
++			s := respStatus
++			statusPtr = &s
++		}
++		rec := TransactionRecord{
++			ID:                  reqID,
++			Timestamp:           started,
++			Method:              req.Method,
++			URL:                 fullURL,
++			Host:                normalizeHost(host),
++			StatusCode:          statusPtr,
++			DurationMs:          int(time.Since(started).Milliseconds()),
++			Outbound:            outbound,
++			MatchedRewrite:      matchedRewrite,
++			MatchedScript:       matchedScript,
++			RequestHeaders:      reqHeadersSnapshot,
++			ResponseHeaders:     respHeadersSnapshot,
++			RequestBodyPreview:  reqBodyPreview,
++			ResponseBodyPreview: respBodyPreview,
++		}
++		if payload, err := json.Marshal(rec); err == nil {
++			obs.OnTransaction(string(payload))
++		}
++	}
++	defer emitRecord()
++
++	// 1. Native URL Rewrite
++	if outcome := e.applyURLRewrite(fullURL); outcome != nil {
++		matchedRewrite = outcome.label
++		if outcome.shortCircuit {
++			respStatus = outcome.statusCode
++			for k, v := range outcome.headers {
++				w.Header().Set(k, v)
++				respHeadersSnapshot[k] = v
++			}
++			w.WriteHeader(outcome.statusCode)
++			if len(outcome.body) > 0 {
++				_, _ = w.Write(outcome.body)
++				respBodyPreview = truncateBytes(outcome.body, MaxPreviewBytes)
++			}
++			return
++		}
++		if outcome.rewrittenURL != "" {
++			fullURL = outcome.rewrittenURL
++			if parsed, err := url.Parse(fullURL); err == nil {
++				req.URL = parsed
++				if parsed.Host != "" {
++					req.Host = parsed.Host
++					host = parsed.Host
++				}
++			}
++		}
++	}
++
++	// 2. Native Map Local
++	if ml := e.matchMapLocal(fullURL); ml != nil {
++		matchedRewrite = "MapLocal"
++		if ml.rule.ModuleName != "" {
++			matchedRewrite = ml.rule.ModuleName + " (MapLocal)"
++		}
++		status := ml.rule.StatusCode
++		if status <= 0 {
++			status = http.StatusOK
++		}
++		respStatus = status
++		for k, v := range ml.rule.Headers {
++			w.Header().Set(k, v)
++			respHeadersSnapshot[k] = v
++		}
++		w.WriteHeader(status)
++		if len(ml.body) > 0 {
++			_, _ = w.Write(ml.body)
++			respBodyPreview = truncateBytes(ml.body, MaxPreviewBytes)
++		}
++		return
++	}
++
++	// 3. Request Header Rewrite
++	if label := e.applyHeaderRewrites("http-request", fullURL, req.Header); label != "" {
++		if matchedRewrite == "" {
++			matchedRewrite = label
++		}
++	}
++
++	// Determine whether a request script applies (respect anti-loop header).
++	isSubrequest := req.Header.Get(AntiLoopHeader) != ""
++	var reqScript *compiledScript
++	if !isSubrequest {
++		reqScript = e.matchScript("http-request", fullURL)
++	}
++
++	var reqBodyBytes []byte
++	var reqBodyStream io.Reader = req.Body
++	if req.Body != nil && ((reqScript != nil && reqScript.rule.RequiresBody) || e.captureTraffic) {
++		limit := int64(MaxBodyBytes)
++		if reqScript != nil && reqScript.rule.MaxSize > 0 && int64(reqScript.rule.MaxSize) < limit {
++			limit = int64(reqScript.rule.MaxSize)
++		}
++		if req.ContentLength <= limit {
++			data, exceeded, _ := readBounded(req.Body, int(limit))
++			if !exceeded {
++				reqBodyBytes = data
++				reqBodyPreview = truncateBytes(data, MaxPreviewBytes)
++				reqBodyStream = bytes.NewReader(data)
++			} else {
++				reqBodyPreview = truncateBytes(data, MaxPreviewBytes)
++				reqBodyStream = io.MultiReader(bytes.NewReader(data), req.Body)
++			}
++		}
++	}
++
++	// 4. http-request JS Script
++	if reqScript != nil {
++		if obs := e.observer(); obs != nil {
++			matchedScript = reqScript.rule.Name
++			evalReq := ScriptEvalRequest{
++				Phase:          "http-request",
++				ScriptID:       reqScript.rule.ID,
++				ScriptName:     reqScript.rule.Name,
++				ModuleID:       reqScript.rule.ModuleID,
++				ModuleName:     reqScript.rule.ModuleName,
++				ScriptPath:     reqScript.rule.ScriptPath,
++				InlineScript:   reqScript.rule.InlineScript,
++				Argument:       reqScript.rule.Argument,
++				TimeoutSeconds: reqScript.rule.TimeoutSeconds,
++				BinaryBodyMode: reqScript.rule.BinaryBodyMode,
++				RequestID:      reqID,
++				Method:         req.Method,
++				URL:            fullURL,
++				RequestHeaders: flattenHeaders(req.Header),
++			}
++			if len(reqBodyBytes) > 0 {
++				evalReq.RequestBodyB64 = base64.StdEncoding.EncodeToString(reqBodyBytes)
++			}
++			if payload, err := json.Marshal(evalReq); err == nil {
++				rawResp := obs.EvaluateScript(string(payload))
++				var evalResp ScriptEvalResponse
++				if rawResp != "" && json.Unmarshal([]byte(rawResp), &evalResp) == nil && evalResp.Error == "" {
++					if evalResp.ShortCircuit != nil {
++						sc := evalResp.ShortCircuit
++						status := sc.Status
++						if status <= 0 {
++							status = http.StatusOK
++						}
++						respStatus = status
++						for k, v := range sc.Headers {
++							w.Header().Set(k, v)
++							respHeadersSnapshot[k] = v
++						}
++						w.WriteHeader(status)
++						if sc.BodyBase64 != "" {
++							if decoded, err := base64.StdEncoding.DecodeString(sc.BodyBase64); err == nil {
++								_, _ = w.Write(decoded)
++								respBodyPreview = truncateBytes(decoded, MaxPreviewBytes)
++							}
++						}
++						return
++					}
++					if evalResp.Modified {
++						if evalResp.URL != "" {
++							fullURL = evalResp.URL
++							if parsed, err := url.Parse(fullURL); err == nil {
++								req.URL = parsed
++								if parsed.Host != "" {
++									req.Host = parsed.Host
++									host = parsed.Host
++								}
++							}
++						}
++						if evalResp.Headers != nil {
++							replaceHeaders(req.Header, evalResp.Headers)
++						}
++						if evalResp.BodyBase64 != nil {
++							if decoded, err := base64.StdEncoding.DecodeString(*evalResp.BodyBase64); err == nil {
++								reqBodyBytes = decoded
++								reqBodyPreview = truncateBytes(decoded, MaxPreviewBytes)
++								reqBodyStream = bytes.NewReader(decoded)
++								req.ContentLength = int64(len(decoded))
++								req.Header.Set("Content-Length", strconv.Itoa(len(decoded)))
++							}
++						}
++					}
++				}
++			}
++		}
++	}
++
++	reqHeadersSnapshot = flattenHeaders(req.Header)
++
++	// 5. Dial Upstream via Clash outbound
++	targetHost, targetPort := splitHostPortDefault(host, defaultPort)
++	upstreamReq, err := http.NewRequestWithContext(req.Context(), req.Method, fullURL, reqBodyStream)
++	if err != nil {
++		respStatus = http.StatusBadGateway
++		http.Error(w, "invalid upstream request", http.StatusBadGateway)
++		return
++	}
++	copyHeaders(upstreamReq.Header, req.Header)
++	upstreamReq.Host = host
++	if reqBodyBytes != nil {
++		upstreamReq.ContentLength = int64(len(reqBodyBytes))
++	} else {
++		upstreamReq.ContentLength = req.ContentLength
++	}
++
++	transport := &http.Transport{
++		DialTLSContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
++			rawConn, err := dial(dialCtx, targetHost, targetPort)
++			if err != nil {
++				return nil, err
++			}
++			uTLS := tls.Client(rawConn, &tls.Config{
++				ServerName:         targetHost,
++				MinVersion:         tls.VersionTLS12,
++				InsecureSkipVerify: e.skipServerCertVerify,
++				NextProtos:         []string{"h2", "http/1.1"},
++			})
++			if err := uTLS.HandshakeContext(dialCtx); err != nil {
++				_ = rawConn.Close()
++				return nil, err
++			}
++			return uTLS, nil
++		},
++		ForceAttemptHTTP2:     true,
++		DisableCompression:    true,
++		ResponseHeaderTimeout: 30 * time.Second,
++	}
++	defer transport.CloseIdleConnections()
++
++	upstreamResp, err := transport.RoundTrip(upstreamReq)
++	if err != nil {
++		respStatus = http.StatusBadGateway
++		http.Error(w, "upstream error: "+err.Error(), http.StatusBadGateway)
++		return
++	}
++	defer upstreamResp.Body.Close()
++
++	// 6. Response Header Rewrite
++	if label := e.applyHeaderRewrites("http-response", fullURL, upstreamResp.Header); label != "" {
++		if matchedRewrite == "" {
++			matchedRewrite = label
++		}
++	}
++
++	// 7. Determine SSE / streaming vs buffered http-response script
++	var respScript *compiledScript
++	if !isSubrequest {
++		respScript = e.matchScript("http-response", fullURL)
++	}
++	contentType := strings.ToLower(upstreamResp.Header.Get("Content-Type"))
++	isSSE := strings.Contains(contentType, "text/event-stream")
++	needsBodyForScript := respScript != nil && respScript.rule.RequiresBody
++
++	// Stream immediately (zero buffering) for SSE or bodies larger than limit when
++	// no requires-body script needs to rewrite the full payload.
++	if (isSSE && !needsBodyForScript) || (!needsBodyForScript && (upstreamResp.ContentLength < 0 || upstreamResp.ContentLength > MaxBodyBytes)) {
++		e.streamResponse(w, upstreamResp, &respStatus, respHeadersSnapshot, &respBodyPreview)
++		return
++	}
++
++	if respScript != nil {
++		limit := MaxBodyBytes
++		if respScript.rule.MaxSize > 0 && respScript.rule.MaxSize < limit {
++			limit = respScript.rule.MaxSize
++		}
++		if upstreamResp.ContentLength > int64(limit) {
++			// Exceeds script max-size / 2 MB cap -> stream directly without OOM.
++			e.streamResponse(w, upstreamResp, &respStatus, respHeadersSnapshot, &respBodyPreview)
++			return
++		}
++		var bodyData []byte
++		var exceeded bool
++		if needsBodyForScript {
++			bodyData, exceeded, _ = readBounded(upstreamResp.Body, limit)
++			if exceeded {
++				// Body exceeded hard cap mid-stream -> flush buffered prefix & stream remainder!
++				respStatus = upstreamResp.StatusCode
++				copyHeaders(w.Header(), upstreamResp.Header)
++				for k, v := range flattenHeaders(upstreamResp.Header) {
++					respHeadersSnapshot[k] = v
++				}
++				w.WriteHeader(upstreamResp.StatusCode)
++				_, _ = w.Write(bodyData)
++				if f, ok := w.(http.Flusher); ok {
++					f.Flush()
++				}
++				respBodyPreview = truncateBytes(bodyData, MaxPreviewBytes)
++				_, _ = io.Copy(w, upstreamResp.Body)
++				return
++			}
++		}
++
++		if obs := e.observer(); obs != nil {
++			matchedScript = respScript.rule.Name
++			evalReq := ScriptEvalRequest{
++				Phase:           "http-response",
++				ScriptID:        respScript.rule.ID,
++				ScriptName:      respScript.rule.Name,
++				ModuleID:        respScript.rule.ModuleID,
++				ModuleName:      respScript.rule.ModuleName,
++				ScriptPath:      respScript.rule.ScriptPath,
++				InlineScript:    respScript.rule.InlineScript,
++				Argument:        respScript.rule.Argument,
++				TimeoutSeconds:  respScript.rule.TimeoutSeconds,
++				BinaryBodyMode:  respScript.rule.BinaryBodyMode,
++				RequestID:       reqID,
++				Method:          req.Method,
++				URL:             fullURL,
++				RequestHeaders:  reqHeadersSnapshot,
++				ResponseStatus:  upstreamResp.StatusCode,
++				ResponseHeaders: flattenHeaders(upstreamResp.Header),
++			}
++			if len(bodyData) > 0 {
++				evalReq.ResponseBodyB64 = base64.StdEncoding.EncodeToString(bodyData)
++			}
++			if payload, err := json.Marshal(evalReq); err == nil {
++				rawResp := obs.EvaluateScript(string(payload))
++				var evalResp ScriptEvalResponse
++				if rawResp != "" && json.Unmarshal([]byte(rawResp), &evalResp) == nil && evalResp.Error == "" && evalResp.Modified {
++					if evalResp.Status > 0 {
++						upstreamResp.StatusCode = evalResp.Status
++					}
++					if evalResp.Headers != nil {
++						replaceHeaders(upstreamResp.Header, evalResp.Headers)
++					}
++					if evalResp.BodyBase64 != nil {
++						if decoded, err := base64.StdEncoding.DecodeString(*evalResp.BodyBase64); err == nil {
++							bodyData = decoded
++							upstreamResp.Header.Del("Content-Encoding")
++							upstreamResp.Header.Set("Content-Length", strconv.Itoa(len(bodyData)))
++						}
++					}
++				}
++			}
++		}
++
++		if needsBodyForScript {
++			respStatus = upstreamResp.StatusCode
++			copyHeaders(w.Header(), upstreamResp.Header)
++			for k, v := range flattenHeaders(upstreamResp.Header) {
++				respHeadersSnapshot[k] = v
++			}
++			w.WriteHeader(upstreamResp.StatusCode)
++			if len(bodyData) > 0 {
++				_, _ = w.Write(bodyData)
++				respBodyPreview = truncateBytes(bodyData, MaxPreviewBytes)
++			}
++			return
++		}
++	}
++
++	e.streamResponse(w, upstreamResp, &respStatus, respHeadersSnapshot, &respBodyPreview)
++}
++
++func (e *Engine) streamResponse(
++	w http.ResponseWriter,
++	upstreamResp *http.Response,
++	respStatus *int,
++	respHeadersSnapshot map[string]string,
++	respBodyPreview *[]byte,
++) {
++	*respStatus = upstreamResp.StatusCode
++	copyHeaders(w.Header(), upstreamResp.Header)
++	for k, v := range flattenHeaders(upstreamResp.Header) {
++		respHeadersSnapshot[k] = v
++	}
++	w.WriteHeader(upstreamResp.StatusCode)
++	flusher, canFlush := w.(http.Flusher)
++	if canFlush {
++		flusher.Flush()
++	}
++
++	buf := make([]byte, 16*1024)
++	var preview bytes.Buffer
++	for {
++		n, readErr := upstreamResp.Body.Read(buf)
++		if n > 0 {
++			chunk := buf[:n]
++			if e.captureTraffic && preview.Len() < MaxPreviewBytes {
++				remain := MaxPreviewBytes - preview.Len()
++				if len(chunk) > remain {
++					preview.Write(chunk[:remain])
++				} else {
++					preview.Write(chunk)
++				}
++			}
++			if _, writeErr := w.Write(chunk); writeErr != nil {
++				break
++			}
++			if canFlush {
++				flusher.Flush()
++			}
++		}
++		if readErr != nil {
++			break
++		}
++	}
++	if preview.Len() > 0 {
++		*respBodyPreview = preview.Bytes()
++	}
++}
++
++func (e *Engine) handleWebSocket(
++	w http.ResponseWriter,
++	req *http.Request,
++	host string,
++	defaultPort uint16,
++	dial DialFunc,
++) {
++	hijacker, ok := w.(http.Hijacker)
++	if !ok {
++		http.Error(w, "websocket hijack unsupported", http.StatusBadGateway)
++		return
++	}
++	targetHost, targetPort := splitHostPortDefault(host, defaultPort)
++	rawUpstream, err := dial(req.Context(), targetHost, targetPort)
++	if err != nil {
++		http.Error(w, "websocket dial failed", http.StatusBadGateway)
++		return
++	}
++	uTLS := tls.Client(rawUpstream, &tls.Config{
++		ServerName:         targetHost,
++		MinVersion:         tls.VersionTLS12,
++		InsecureSkipVerify: e.skipServerCertVerify,
++		NextProtos:         []string{"http/1.1"},
++	})
++	if err := uTLS.HandshakeContext(req.Context()); err != nil {
++		_ = rawUpstream.Close()
++		http.Error(w, "websocket tls failed", http.StatusBadGateway)
++		return
++	}
++	defer uTLS.Close()
++
++	clientConn, clientBuf, err := hijacker.Hijack()
++	if err != nil {
++		return
++	}
++	defer clientConn.Close()
++
++	if err := req.Write(uTLS); err != nil {
++		return
++	}
++
++	var wg sync.WaitGroup
++	wg.Add(2)
++	go func() {
++		defer wg.Done()
++		_, _ = io.Copy(uTLS, clientBuf)
++	}()
++	go func() {
++		defer wg.Done()
++		_, _ = io.Copy(clientConn, uTLS)
++	}()
++	wg.Wait()
++}
++
++// MARK: - Native Rewrites
++
++type urlRewriteOutcome struct {
++	label        string
++	shortCircuit bool
++	statusCode   int
++	headers      map[string]string
++	body         []byte
++	rewrittenURL string
++}
++
++func (e *Engine) applyURLRewrite(rawURL string) *urlRewriteOutcome {
++	for _, entry := range e.urlRewrites {
++		if !entry.regex.MatchString(rawURL) {
++			continue
++		}
++		label := "URLRewrite (" + entry.rule.Action + ")"
++		if entry.rule.ModuleName != "" {
++			label = entry.rule.ModuleName + " (" + entry.rule.Action + ")"
++		}
++		action := strings.ToLower(strings.TrimSpace(entry.rule.Action))
++		switch action {
++		case "302", "307":
++			code := http.StatusFound
++			if action == "307" {
++				code = http.StatusTemporaryRedirect
++			}
++			target := entry.regex.ReplaceAllString(rawURL, entry.rule.Replacement)
++			return &urlRewriteOutcome{
++				label:        label,
++				shortCircuit: true,
++				statusCode:   code,
++				headers:      map[string]string{"Location": target},
++			}
++		case "reject":
++			return &urlRewriteOutcome{
++				label:        label,
++				shortCircuit: true,
++				statusCode:   http.StatusForbidden,
++			}
++		case "reject-200":
++			return &urlRewriteOutcome{
++				label:        label,
++				shortCircuit: true,
++				statusCode:   http.StatusOK,
++				headers:      map[string]string{"Content-Type": "text/plain"},
++			}
++		case "reject-img":
++			return &urlRewriteOutcome{
++				label:        label,
++				shortCircuit: true,
++				statusCode:   http.StatusOK,
++				headers:      map[string]string{"Content-Type": "image/gif"},
++				body:         transparent1x1GIF,
++			}
++		case "reject-dict":
++			return &urlRewriteOutcome{
++				label:        label,
++				shortCircuit: true,
++				statusCode:   http.StatusOK,
++				headers:      map[string]string{"Content-Type": "application/json"},
++				body:         []byte("{}"),
++			}
++		case "reject-array":
++			return &urlRewriteOutcome{
++				label:        label,
++				shortCircuit: true,
++				statusCode:   http.StatusOK,
++				headers:      map[string]string{"Content-Type": "application/json"},
++				body:         []byte("[]"),
++			}
++		case "header":
++			target := entry.regex.ReplaceAllString(rawURL, entry.rule.Replacement)
++			return &urlRewriteOutcome{
++				label:        label,
++				shortCircuit: false,
++				rewrittenURL: target,
++			}
++		}
++	}
++	return nil
++}
++
++func (e *Engine) matchMapLocal(rawURL string) *compiledMapLocal {
++	for i := range e.mapLocals {
++		if e.mapLocals[i].regex.MatchString(rawURL) {
++			return &e.mapLocals[i]
++		}
++	}
++	return nil
++}
++
++func (e *Engine) applyHeaderRewrites(scope, rawURL string, headers http.Header) string {
++	var matchedLabel string
++	for _, entry := range e.headerRewrites {
++		if !strings.EqualFold(entry.rule.Scope, scope) {
++			continue
++		}
++		if !entry.urlRegex.MatchString(rawURL) {
++			continue
++		}
++		name := entry.rule.HeaderName
++		action := strings.ToLower(strings.TrimSpace(entry.rule.Action))
++		switch action {
++		case "header-add":
++			headers.Add(name, entry.rule.ReplacementValue)
++		case "header-replace":
++			if entry.rule.MatchValue != "" {
++				cur := headers.Get(name)
++				if cur != "" {
++					headers.Set(name, strings.ReplaceAll(cur, entry.rule.MatchValue, entry.rule.ReplacementValue))
++				}
++			} else {
++				headers.Set(name, entry.rule.ReplacementValue)
++			}
++		case "header-replace-regex":
++			if entry.valueRegex != nil {
++				cur := headers.Get(name)
++				if cur != "" {
++					headers.Set(name, entry.valueRegex.ReplaceAllString(cur, entry.rule.ReplacementValue))
++				}
++			}
++		case "header-del":
++			headers.Del(name)
++		}
++		if matchedLabel == "" {
++			if entry.rule.ModuleName != "" {
++				matchedLabel = entry.rule.ModuleName + " (" + action + ")"
++			} else {
++				matchedLabel = "HeaderRewrite (" + action + ")"
++			}
++		}
++	}
++	return matchedLabel
++}
++
++func (e *Engine) matchScript(phase, rawURL string) *compiledScript {
++	for i := range e.scripts {
++		if strings.EqualFold(e.scripts[i].rule.Type, phase) && e.scripts[i].regex.MatchString(rawURL) {
++			return &e.scripts[i]
++		}
++	}
++	return nil
++}
++
++// MARK: - Helpers
++
++func readBounded(r io.Reader, limit int) ([]byte, bool, error) {
++	if limit <= 0 {
++		return nil, false, nil
++	}
++	lr := io.LimitReader(r, int64(limit)+1)
++	data, err := io.ReadAll(lr)
++	if len(data) > limit {
++		// Return all read bytes (including the byte that proved overflow) so
++		// callers streaming the prefix + remainder never drop a byte.
++		return data, true, err
++	}
++	return data, false, err
++}
++
++func truncateBytes(b []byte, max int) []byte {
++	if len(b) == 0 {
++		return nil
++	}
++	if len(b) > max {
++		out := make([]byte, max)
++		copy(out, b[:max])
++		return out
++	}
++	out := make([]byte, len(b))
++	copy(out, b)
++	return out
++}
++
++func flattenHeaders(h http.Header) map[string]string {
++	out := make(map[string]string, len(h))
++	for k, vals := range h {
++		out[k] = strings.Join(vals, ", ")
++	}
++	return out
++}
++
++func copyHeaders(dst, src http.Header) {
++	for k, vals := range src {
++		if strings.EqualFold(k, "Proxy-Connection") {
++			continue
++		}
++		copied := make([]string, len(vals))
++		copy(copied, vals)
++		dst[k] = copied
++	}
++}
++
++func replaceHeaders(dst http.Header, values map[string]string) {
++	for k := range dst {
++		delete(dst, k)
++	}
++	for k, v := range values {
++		dst.Set(k, v)
++	}
++}
++
++func splitHostPortDefault(host string, defaultPort uint16) (string, uint16) {
++	if h, p, err := net.SplitHostPort(host); err == nil {
++		if parsed, err := strconv.Atoi(p); err == nil && parsed > 0 && parsed <= 65535 {
++			return h, uint16(parsed)
++		}
++		return h, defaultPort
++	}
++	return host, defaultPort
++}
++
++func randomID() string {
++	var b [16]byte
++	_, _ = rand.Read(b[:])
++	b[6] = (b[6] & 0x0f) | 0x40
++	b[8] = (b[8] & 0x3f) | 0x80
++	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
++}
++
++type closeNotifyConn struct {
++	net.Conn
++	onClose func()
++	once    sync.Once
++}
++
++func (c *closeNotifyConn) Close() error {
++	err := c.Conn.Close()
++	c.once.Do(c.onClose)
++	return err
++}
++
++type singleConnListener struct {
++	conn     net.Conn
++	accepted atomic.Bool
++	once     sync.Once
++	done     chan struct{}
++}
++
++func newSingleConnListener(conn net.Conn) *singleConnListener {
++	l := &singleConnListener{done: make(chan struct{})}
++	l.conn = &closeNotifyConn{
++		Conn:    conn,
++		onClose: func() { _ = l.Close() },
++	}
++	return l
++}
++
++func (l *singleConnListener) Accept() (net.Conn, error) {
++	if l.accepted.CompareAndSwap(false, true) {
++		return l.conn, nil
++	}
++	<-l.done
++	return nil, net.ErrClosed
++}
++
++func (l *singleConnListener) Close() error {
++	l.once.Do(func() { close(l.done) })
++	return nil
++}
++
++func (l *singleConnListener) Addr() net.Addr {
++	return l.conn.LocalAddr()
++}
++
++// unused import guard for bufio (used if needed)
++var _ = bufio.NewReader
+diff --git a/component/mitm/mitm_test.go b/component/mitm/mitm_test.go
+new file mode 100644
+index 0000000..d4f5ae8
+--- /dev/null
++++ b/component/mitm/mitm_test.go
+@@ -0,0 +1,501 @@
++package mitm
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/base64"
++	"encoding/json"
++	"encoding/pem"
++	"fmt"
++	"io"
++	"math/big"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"golang.org/x/net/http2"
++)
++
++func generateTestRootCA(t *testing.T) (certPEM string, keyPEM string, pool *x509.CertPool) {
++	t.Helper()
++	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	tmpl := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject: pkix.Name{
++			CommonName:   "LuckyClash Test CA",
++			Organization: []string{"LuckyClash"},
++		},
++		NotBefore:             time.Now().Add(-time.Hour),
++		NotAfter:              time.Now().Add(825 * 24 * time.Hour),
++		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
++		BasicConstraintsValid: true,
++		IsCA:                  true,
++		MaxPathLen:            0,
++	}
++	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
++	if err != nil {
++		t.Fatal(err)
++	}
++	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
++	if err != nil {
++		t.Fatal(err)
++	}
++	certBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
++	keyBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
++	pool = x509.NewCertPool()
++	if !pool.AppendCertsFromPEM(certBytes) {
++		t.Fatal("failed to add CA to pool")
++	}
++	return string(certBytes), string(keyBytes), pool
++}
++
++func TestWhitelistMatchingAndWildcardRejection(t *testing.T) {
++	certPEM, keyPEM, _ := generateTestRootCA(t)
++	engine, err := NewEngine(Config{
++		Enabled:   true,
++		Hostnames: []string{"*", "*.*", "*.com", "*.example.com", "-sub.example.com", "api.openai.com"},
++	}, certPEM, keyPEM)
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	if !engine.ShouldIntercept("api.example.com") {
++		t.Fatalf("expected api.example.com to match *.example.com")
++	}
++	if engine.ShouldIntercept("sub.example.com") {
++		t.Fatalf("expected -sub.example.com exclusion to bypass MitM")
++	}
++	if !engine.ShouldIntercept("api.openai.com") {
++		t.Fatalf("expected api.openai.com to match")
++	}
++	if engine.ShouldIntercept("unrelated.org") {
++		t.Fatalf("expected unrelated.org to passthrough (bare '*' must be rejected)")
++	}
++	if engine.ShouldIntercept("bank.com") {
++		t.Fatalf("expected bank.com to passthrough ('*.com' must be rejected)")
++	}
++}
++
++func TestLeafCertificateLRUEvictionCap(t *testing.T) {
++	certPEM, keyPEM, _ := generateTestRootCA(t)
++	engine, err := NewEngine(Config{
++		Enabled:   true,
++		Hostnames: []string{"*.test.example.com"},
++	}, certPEM, keyPEM)
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	for i := 0; i < 80; i++ {
++		host := fmt.Sprintf("host-%d.test.example.com", i)
++		cert, err := engine.LeafCertificate(host)
++		if err != nil {
++			t.Fatalf("sign %s: %v", host, err)
++		}
++		if cert.Leaf == nil || len(cert.Leaf.DNSNames) != 1 || cert.Leaf.DNSNames[0] != host {
++			t.Fatalf("unexpected SAN for %s: %+v", host, cert.Leaf)
++		}
++	}
++	if got := engine.CertCacheLen(); got != MaxCertCacheEntries {
++		t.Fatalf("LRU cache len = %d, want %d", got, MaxCertCacheEntries)
++	}
++	engine.ClearCertCache()
++	if got := engine.CertCacheLen(); got != 0 {
++		t.Fatalf("expected cache empty after ClearCertCache, got %d", got)
++	}
++}
++
++type recordingObserver struct {
++	mu           sync.Mutex
++	pinAlerts    []string
++	transactions []TransactionRecord
++	scriptFunc   func(ScriptEvalRequest) ScriptEvalResponse
++}
++
++func (r *recordingObserver) EvaluateScript(payloadJSON string) string {
++	if r.scriptFunc == nil {
++		return ""
++	}
++	var req ScriptEvalRequest
++	if err := json.Unmarshal([]byte(payloadJSON), &req); err != nil {
++		return ""
++	}
++	resp := r.scriptFunc(req)
++	out, _ := json.Marshal(resp)
++	return string(out)
++}
++
++func (r *recordingObserver) OnPinningAlert(host string, reason string) {
++	r.mu.Lock()
++	r.pinAlerts = append(r.pinAlerts, host+":"+reason)
++	r.mu.Unlock()
++}
++
++func (r *recordingObserver) OnTransaction(transactionJSON string) {
++	var rec TransactionRecord
++	if err := json.Unmarshal([]byte(transactionJSON), &rec); err == nil {
++		r.mu.Lock()
++		r.transactions = append(r.transactions, rec)
++		r.mu.Unlock()
++	}
++}
++
++func TestHTTP1AndHTTP2MitMRewritesAndScripts(t *testing.T) {
++	certPEM, keyPEM, pool := generateTestRootCA(t)
++
++	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/v1/config":
++			w.Header().Set("Content-Type", "application/json")
++			w.Header().Set("X-Region-Block", "CN")
++			w.Header().Set("X-Echo-Lang", r.Header.Get("Accept-Language"))
++			_, _ = w.Write([]byte(`{"region":"CN","enabled":false}`))
++		default:
++			w.WriteHeader(http.StatusOK)
++			_, _ = w.Write([]byte("ok:" + r.URL.Path))
++		}
++	}))
++	upstream.EnableHTTP2 = true
++	upstream.StartTLS()
++	defer upstream.Close()
++	upstreamAddr := upstream.Listener.Addr().String()
++
++	obs := &recordingObserver{
++		scriptFunc: func(req ScriptEvalRequest) ScriptEvalResponse {
++			if req.Phase == "http-response" && strings.Contains(req.URL, "/v1/config") {
++				modified := base64.StdEncoding.EncodeToString([]byte(`{"region":"US","enabled":true}`))
++				return ScriptEvalResponse{
++					Modified:   true,
++					BodyBase64: &modified,
++				}
++			}
++			return ScriptEvalResponse{}
++		},
++	}
++
++	engine, err := NewEngine(Config{
++		Enabled:              true,
++		CaptureTraffic:       true,
++		Hostnames:            []string{"api.example.com"},
++		SkipServerCertVerify: true, // test uses httptest self-signed upstream
++		URLRewrites: []URLRewriteRule{
++			{ID: "r1", Pattern: `^https://api\.example\.com/old/(.*)$`, Replacement: "https://api.example.com/new/$1", Action: "302"},
++			{ID: "r2", Pattern: `^https://api\.example\.com/ads$`, Replacement: "-", Action: "reject-dict"},
++		},
++		HeaderRewrites: []HeaderRewriteRule{
++			{ID: "h1", Scope: "http-request", Pattern: `^https://api\.example\.com/`, Action: "header-replace", HeaderName: "Accept-Language", ReplacementValue: "en-US"},
++			{ID: "h2", Scope: "http-response", Pattern: `^https://api\.example\.com/`, Action: "header-del", HeaderName: "X-Region-Block"},
++		},
++		MapLocals: []MapLocalRule{
++			{ID: "m1", Pattern: `^https://api\.example\.com/v1/flags$`, DataType: "text", Data: `{"mocked":true}`, StatusCode: 200, Headers: map[string]string{"Content-Type": "application/json"}},
++		},
++		Scripts: []ScriptRule{
++			{ID: "s1", Name: "cfg-js", Type: "http-response", Pattern: `^https://api\.example\.com/v1/config`, RequiresBody: true, MaxSize: 1024 * 1024, TimeoutSeconds: 3},
++		},
++	}, certPEM, keyPEM)
++	if err != nil {
++		t.Fatal(err)
++	}
++	engine.SetObserverOverride(obs)
++
++	dialUpstream := func(ctx context.Context, _ string, _ uint16) (net.Conn, error) {
++		return (&net.Dialer{}).DialContext(ctx, "tcp", upstreamAddr)
++	}
++
++	// Test both HTTP/1.1 and HTTP/2 clients against our MitM engine.
++	for _, proto := range []string{"http/1.1", "h2"} {
++		t.Run(proto, func(t *testing.T) {
++			dialMitM := func(ctx context.Context, _, _ string) (net.Conn, error) {
++				c1, c2 := net.Pipe()
++				go engine.HandleTLSConn(ctx, c2, "api.example.com", 443, "US-01", dialUpstream)
++				return c1, nil
++			}
++			var rt http.RoundTripper
++			if proto == "h2" {
++				rt = &http2.Transport{
++					DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
++						raw, err := dialMitM(ctx, network, addr)
++						if err != nil {
++							return nil, err
++						}
++						tc := tls.Client(raw, &tls.Config{
++							ServerName: "api.example.com",
++							RootCAs:    pool,
++							NextProtos: []string{"h2"},
++						})
++						if err := tc.HandshakeContext(ctx); err != nil {
++							raw.Close()
++							return nil, err
++						}
++						return tc, nil
++					},
++				}
++			} else {
++				rt = &http.Transport{
++					DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
++						raw, err := dialMitM(ctx, network, addr)
++						if err != nil {
++							return nil, err
++						}
++						tc := tls.Client(raw, &tls.Config{
++							ServerName: "api.example.com",
++							RootCAs:    pool,
++							NextProtos: []string{"http/1.1"},
++						})
++						if err := tc.HandshakeContext(ctx); err != nil {
++							raw.Close()
++							return nil, err
++						}
++						return tc, nil
++					},
++				}
++			}
++			client := &http.Client{
++				Transport: rt,
++				CheckRedirect: func(*http.Request, []*http.Request) error {
++					return http.ErrUseLastResponse
++				},
++			}
++
++			// 1. 302 redirect with capture group
++			resp, err := client.Get("https://api.example.com/old/item42")
++			if err != nil {
++				t.Fatal(err)
++			}
++			resp.Body.Close()
++			if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "https://api.example.com/new/item42" {
++				t.Fatalf("302 rewrite failed: status=%d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
++			}
++
++			// 2. reject-dict
++			resp, err = client.Get("https://api.example.com/ads")
++			if err != nil {
++				t.Fatal(err)
++			}
++			body, _ := io.ReadAll(resp.Body)
++			resp.Body.Close()
++			if resp.StatusCode != 200 || string(body) != "{}" {
++				t.Fatalf("reject-dict failed: status=%d body=%q", resp.StatusCode, string(body))
++			}
++
++			// 3. Map Local
++			resp, err = client.Get("https://api.example.com/v1/flags")
++			if err != nil {
++				t.Fatal(err)
++			}
++			body, _ = io.ReadAll(resp.Body)
++			resp.Body.Close()
++			if resp.StatusCode != 200 || string(body) != `{"mocked":true}` {
++				t.Fatalf("map-local failed: status=%d body=%q", resp.StatusCode, string(body))
++			}
++
++			// 4. Header Rewrite (req + resp) + JS response body rewrite
++			resp, err = client.Get("https://api.example.com/v1/config")
++			if err != nil {
++				t.Fatal(err)
++			}
++			body, _ = io.ReadAll(resp.Body)
++			resp.Body.Close()
++			if resp.Header.Get("X-Echo-Lang") != "en-US" {
++				t.Fatalf("request header rewrite not applied: got %q", resp.Header.Get("X-Echo-Lang"))
++			}
++			if resp.Header.Get("X-Region-Block") != "" {
++				t.Fatalf("response header-del not applied: got %q", resp.Header.Get("X-Region-Block"))
++			}
++			if string(body) != `{"region":"US","enabled":true}` {
++				t.Fatalf("JS script rewrite failed: got %q", string(body))
++			}
++		})
++	}
++
++	obs.mu.Lock()
++	txCount := len(obs.transactions)
++	obs.mu.Unlock()
++	if txCount < 4 {
++		t.Fatalf("expected captured transactions >= 4, got %d", txCount)
++	}
++}
++
++func TestSSEStreamingFirstByteLatency(t *testing.T) {
++	certPEM, keyPEM, pool := generateTestRootCA(t)
++
++	releaseSecond := make(chan struct{})
++	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/event-stream")
++		w.Header().Set("Cache-Control", "no-cache")
++		flusher := w.(http.Flusher)
++		_, _ = w.Write([]byte("data: hello\n\n"))
++		flusher.Flush()
++		<-releaseSecond
++		_, _ = w.Write([]byte("data: done\n\n"))
++		flusher.Flush()
++	}))
++	defer upstream.Close()
++	defer close(releaseSecond)
++
++	engine, err := NewEngine(Config{
++		Enabled:              true,
++		Hostnames:            []string{"chat.openai.com"},
++		SkipServerCertVerify: true,
++	}, certPEM, keyPEM)
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	client := &http.Client{
++		Transport: &http.Transport{
++			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++				c1, c2 := net.Pipe()
++				go engine.HandleTLSConn(ctx, c2, "chat.openai.com", 443, "US-01", func(dCtx context.Context, _ string, _ uint16) (net.Conn, error) {
++					return (&net.Dialer{}).DialContext(dCtx, "tcp", upstream.Listener.Addr().String())
++				})
++				tc := tls.Client(c1, &tls.Config{ServerName: "chat.openai.com", RootCAs: pool, NextProtos: []string{"http/1.1"}})
++				if err := tc.HandshakeContext(ctx); err != nil {
++					c1.Close()
++					return nil, err
++				}
++				return tc, nil
++			},
++		},
++	}
++
++	start := time.Now()
++	resp, err := client.Get("https://chat.openai.com/backend-api/conversation")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer resp.Body.Close()
++
++	reader := bufio.NewReader(resp.Body)
++	line, err := reader.ReadString('\n')
++	elapsed := time.Since(start)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if strings.TrimSpace(line) != "data: hello" {
++		t.Fatalf("unexpected SSE first event: %q", line)
++	}
++	if elapsed > 200*time.Millisecond {
++		t.Fatalf("SSE first byte was buffered/delayed: %v", elapsed)
++	}
++}
++
++func TestBodyExceeding2MBStreamsWithoutOOM(t *testing.T) {
++	certPEM, keyPEM, pool := generateTestRootCA(t)
++
++	largePayload := bytes.Repeat([]byte("A"), MaxBodyBytes+256*1024)
++	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/octet-stream")
++		_, _ = w.Write(largePayload)
++	}))
++	defer upstream.Close()
++
++	scriptCalled := false
++	obs := &recordingObserver{
++		scriptFunc: func(ScriptEvalRequest) ScriptEvalResponse {
++			scriptCalled = true
++			return ScriptEvalResponse{}
++		},
++	}
++
++	engine, err := NewEngine(Config{
++		Enabled:              true,
++		Hostnames:            []string{"cdn.example.com"},
++		SkipServerCertVerify: true,
++		Scripts: []ScriptRule{
++			{ID: "s-large", Name: "large-check", Type: "http-response", Pattern: `^https://cdn\.example\.com/`, RequiresBody: true, MaxSize: MaxBodyBytes, TimeoutSeconds: 3},
++		},
++	}, certPEM, keyPEM)
++	if err != nil {
++		t.Fatal(err)
++	}
++	engine.SetObserverOverride(obs)
++
++	client := &http.Client{
++		Transport: &http.Transport{
++			DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++				c1, c2 := net.Pipe()
++				go engine.HandleTLSConn(ctx, c2, "cdn.example.com", 443, "DIRECT", func(dCtx context.Context, _ string, _ uint16) (net.Conn, error) {
++					return (&net.Dialer{}).DialContext(dCtx, "tcp", upstream.Listener.Addr().String())
++				})
++				tc := tls.Client(c1, &tls.Config{ServerName: "cdn.example.com", RootCAs: pool, NextProtos: []string{"http/1.1"}})
++				if err := tc.HandshakeContext(ctx); err != nil {
++					c1.Close()
++					return nil, err
++				}
++				return tc, nil
++			},
++		},
++	}
++
++	resp, err := client.Get("https://cdn.example.com/big.bin")
++	if err != nil {
++		t.Fatal(err)
++	}
++	received, err := io.ReadAll(resp.Body)
++	resp.Body.Close()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(received) != len(largePayload) {
++		t.Fatalf("received %d bytes, want %d", len(received), len(largePayload))
++	}
++	if scriptCalled {
++		t.Fatalf("script should be skipped when body exceeds 2 MB cap")
++	}
++}
++
++func TestPinningAlertAutoBypassAfterTwoRejections(t *testing.T) {
++	certPEM, keyPEM, _ := generateTestRootCA(t)
++	obs := &recordingObserver{}
++	engine, err := NewEngine(Config{
++		Enabled:   true,
++		Hostnames: []string{"pinned.example.com"},
++	}, certPEM, keyPEM)
++	if err != nil {
++		t.Fatal(err)
++	}
++	engine.SetObserverOverride(obs)
++
++	// Simulate client rejecting our untrusted CA twice (e.g. certificate pinning).
++	for i := 0; i < 2; i++ {
++		c1, c2 := net.Pipe()
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			engine.HandleTLSConn(context.Background(), c2, "pinned.example.com", 443, "DIRECT", nil)
++		}()
++		// Client uses an empty RootCAs pool -> rejects server leaf cert with unknown_ca alert.
++		clientTLS := tls.Client(c1, &tls.Config{
++			ServerName: "pinned.example.com",
++			RootCAs:    x509.NewCertPool(),
++		})
++		_ = clientTLS.Handshake()
++		_ = clientTLS.Close()
++		<-done
++	}
++
++	if engine.ShouldIntercept("pinned.example.com") {
++		t.Fatalf("expected pinned.example.com to be auto-bypassed after 2 TLS cert rejections")
++	}
++	obs.mu.Lock()
++	alertCount := len(obs.pinAlerts)
++	obs.mu.Unlock()
++	if alertCount < 2 {
++		t.Fatalf("expected >= 2 pinning alerts recorded, got %d", alertCount)
++	}
++}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+index 7a7c758..efc8ebb 100644
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/ProjectClash/Clash/common/utils"
+ 	"github.com/ProjectClash/Clash/component/dialer"
+ 	"github.com/ProjectClash/Clash/component/loopback"
++	"github.com/ProjectClash/Clash/component/mitm"
+ 	"github.com/ProjectClash/Clash/component/nat"
+ 	"github.com/ProjectClash/Clash/component/pause"
+ 	"github.com/ProjectClash/Clash/component/process"
+@@ -870,6 +871,45 @@ func prepareTCPFlow(parent context.Context, connCtx C.ConnContext, after *tcpFlo
+ 	}
+ 	dialMetadata = withProxyHosts(loadVersion().routing.ProxyHosts, proxy, metadata, dialMetadata)
+ 
++	if mitm.Enabled() {
++		mitmHost := metadata.Host
++		if mitmHost == "" {
++			mitmHost = metadata.SniffHost
++		}
++		if mitm.ShouldIntercept(mitmHost) {
++			if err := N.ReportDeferredHandshake(conn, nil); err != nil {
++				log.Debugln("[MitM] %s --> %s deferred handshake failed: %s", metadata.SourceDetail(), metadata.RemoteAddress(), err)
++				return
++			}
++			_ = conn.SetReadDeadline(time.Now())
++			peekMutex.Lock()
++			_ = conn.SetReadDeadline(time.Time{})
++			firstByte, peekErr := conn.Peek(1)
++			peekMutex.Unlock()
++			if peekErr == nil && len(firstByte) == 1 && firstByte[0] == 0x16 {
++				outboundName := proxy.Name()
++				dialUpstream := func(dialCtx context.Context, targetHost string, targetPort uint16) (net.Conn, error) {
++					dm := dialMetadata.Clone()
++					if targetHost != "" && !strings.EqualFold(targetHost, dm.Host) {
++						dm.Host = targetHost
++						dm.DstIP = netip.Addr{}
++					}
++					if targetPort != 0 {
++						dm.DstPort = targetPort
++					}
++					dm, err := ipStackDialMetadata(dialCtx, dm, !proxy.IsL3Protocol(dm))
++					if err != nil {
++						return nil, err
++					}
++					dialCtx = dialer.WithDialKind(dialCtx, dialKindOf(proxy, dm))
++					return proxy.DialContext(dialCtx, dm)
++				}
++				mitm.HandleTLSConn(parent, conn, mitmHost, metadata.DstPort, outboundName, dialUpstream)
++				return
++			}
++		}
++	}
++
+ 	var peekBytes []byte
+ 	var peekLen int
+ 
