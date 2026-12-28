@@ -78,7 +78,7 @@ struct LuckyClashMacApp: App {
                 .modifier(MacAppearance())
                 .tint(AppAppearance.accent(accent))
         }
-        MenuBarExtra("LuckyClash", systemImage: services.vpn.status == .connected ? "bolt.shield.fill" : "bolt.shield") {
+        MenuBarExtra {
             let statusLine = VPNStatusText.status(services.vpn)
             let profileLine = services.vpn.library.selectedProfile?.name ?? "尚未选择配置"
             Text("\(statusLine) · \(profileLine)")
@@ -148,6 +148,8 @@ struct LuckyClashMacApp: App {
             SettingsLink { Text("设置…") }
             Divider()
             Button("退出 LuckyClash") { NSApp.terminate(nil) }
+        } label: {
+            MenuBarLabelView(vpn: services.vpn)
         }
     }
 
@@ -161,6 +163,43 @@ struct LuckyClashMacApp: App {
             // The connection page owns the first-use disclosure.
             if UserDefaults.standard.integer(forKey: "tunnelDisclosureVersion") != 1 { openMainWindow() }
             else { Task { await services.vpn.connect() } }
+        }
+    }
+}
+
+/// Renders the macOS menu bar icon and optional real-time speed indicator.
+/// Acquires the `"menubar"` traffic consumer only when speed display is enabled,
+/// and falls back to the plain icon immediately when disconnected.
+private struct MenuBarLabelView: View {
+    let vpn: PrototypeVPN
+    @AppStorage(MenuBarSpeedPreferences.showSpeedKey) private var showSpeed = MenuBarSpeedPreferences.defaultShowSpeed
+    @AppStorage(MenuBarSpeedPreferences.styleKey) private var speedStyleRaw = MenuBarSpeedPreferences.defaultStyle
+
+    private var style: MenuBarSpeedStyle {
+        MenuBarSpeedStyle(rawValue: speedStyleRaw) ?? .stacked
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: vpn.status == .connected ? "bolt.shield.fill" : "bolt.shield")
+            if showSpeed && vpn.status == .connected {
+                switch style {
+                case .stacked:
+                    Image(nsImage: MenuBarSpeedRenderer.shared.stackedImage(
+                        upload: vpn.network.uploadRate,
+                        download: vpn.network.downloadRate
+                    ))
+                case .inline:
+                    Text(MenuBarSpeedFormatter.inlineText(
+                        upload: vpn.network.uploadRate,
+                        download: vpn.network.downloadRate
+                    ))
+                    .monospacedDigit()
+                }
+            }
+        }
+        .onChange(of: showSpeed, initial: true) { _, enabled in
+            vpn.setTrafficMonitorEnabled(owner: "menubar", enabled: enabled)
         }
     }
 }

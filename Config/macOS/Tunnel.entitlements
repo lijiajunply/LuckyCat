@@ -10,6 +10,8 @@
 	<array>
 		<string>$(DEVELOPMENT_TEAM).com.luckyfish.LuckyClashMac</string>
 	</array>
+	<key>com.apple.security.network.server</key>
+	<true/>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)com.luckyfish.LuckyClashMac.Credentials</string>

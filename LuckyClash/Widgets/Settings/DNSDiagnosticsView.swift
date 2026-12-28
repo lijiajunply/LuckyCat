@@ -29,6 +29,7 @@ struct DNSDiagnosticsView: View {
                 Section("策略解释") { Text(explanation).textSelection(.enabled).font(.system(.footnote, design: .monospaced)) }
             }
         }
+        .platformGroupedForm()
         .navigationTitle("DNS 排查")
     }
 

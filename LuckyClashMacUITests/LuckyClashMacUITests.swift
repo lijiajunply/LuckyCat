@@ -115,4 +115,22 @@ final class LuckyClashMacUITests: XCTestCase {
         app.descendants(matching: .any)["mac-page-connection"].firstMatch.click()
         XCTAssertTrue(app.menuButtons["add-profile"].waitForExistence(timeout: 5))
     }
+
+    @MainActor func testDesktopEnhancementsAndDiagnosticsNavigation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing"]
+        app.launchEnvironment["LUCKYCLASH_TESTING"] = "1"
+        app.launch()
+        app.descendants(matching: .any)["mac-page-settings"].firstMatch.click()
+        XCTAssertTrue(app.staticTexts["通用与桌面"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.checkBoxes["登录时自动启动 LuckyClash"].exists || app.switches["登录时自动启动 LuckyClash"].exists)
+        XCTAssertTrue(app.checkBoxes["菜单栏显示实时网速"].exists || app.switches["菜单栏显示实时网速"].exists)
+
+        for entry in ["局域网共享", "网络质量与 NAT", "DNS 排查", "本地诊断"] {
+            let button = app.buttons[entry]
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "Settings should expose \(entry) on macOS")
+            button.click()
+            app.buttons.matching(NSPredicate(format: "label CONTAINS '设置' OR identifier == 'Back'")).firstMatch.click()
+        }
+    }
 }

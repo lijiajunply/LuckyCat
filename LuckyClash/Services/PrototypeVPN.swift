@@ -158,6 +158,7 @@ final class PrototypeVPN {
         let live = ClashLiveClient()
         self.live = live
         self.network = NetworkStore(live: live)
+        self.network.setTrafficMonitorEnabled(owner: "window", enabled: true)
     }
     #endif
 
@@ -1755,7 +1756,7 @@ final class PrototypeVPN {
             connectionRequest = request
             requestingConnection = true
             connectionPreparation = nil
-            if networkObservationEnabled { network.start() }
+            if network.hasTrafficConsumers { network.setConnectionActive(true) }
             do {
                 try tunnel.start(session)
                 record("发起连接")
@@ -1773,14 +1774,14 @@ final class PrototypeVPN {
                     if self.status == .disconnected {
                         self.operationMessage = "系统未启动连接，请检查 VPN 设置。"
                         self.issue = .permission
-                        self.network.stop()
+                        self.network.setConnectionActive(false)
                     }
                 }
             }
         } catch {
             present(error, inConnection: true)
             if !isActive {
-                network.stop()
+                network.setConnectionActive(false)
             }
         }
         #endif
@@ -2563,25 +2564,23 @@ final class PrototypeVPN {
         widgetStatus.publish()
     }
 
-    /// Keeps the network page attached to the tunnel's core while it runs.
-    #if os(macOS)
-    @ObservationIgnored private var networkObservationEnabled = false
-    #else
-    @ObservationIgnored private var networkObservationEnabled = true
-    #endif
-
+    /// Keeps the network page and optional menu bar speed badge attached to the
+    /// tunnel's core while it runs, using owner-based consumer reference counting.
     func setNetworkObservationEnabled(_ enabled: Bool) {
-        networkObservationEnabled = enabled
+        setTrafficMonitorEnabled(owner: "window", enabled: enabled)
+    }
+
+    func setTrafficMonitorEnabled(owner: String, enabled: Bool) {
+        network.setTrafficMonitorEnabled(owner: owner, enabled: enabled)
         syncNetworkMonitoring()
     }
 
     private func syncNetworkMonitoring() {
-        guard networkObservationEnabled else { network.stop(); return }
         switch status {
         case .connecting, .connected, .reasserting:
-            if networkObservationEnabled { network.start() }
+            network.setConnectionActive(true)
         case .disconnected, .invalid:
-            network.stop()
+            network.setConnectionActive(false)
         default:
             break
         }

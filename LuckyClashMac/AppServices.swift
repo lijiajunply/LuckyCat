@@ -6,6 +6,7 @@ import Observation
 final class AppServices {
     static weak var current: AppServices?
     let systemExtension: MacSystemExtensionService
+    let loginItem: MacLoginItemService
     let vpn: PrototypeVPN
     let aiControl: AIControlService
     @ObservationIgnored private var aiServer: MacAIControlServer?
@@ -20,6 +21,7 @@ final class AppServices {
     init() {
         let service = MacSystemExtensionService()
         systemExtension = service
+        loginItem = MacLoginItemService()
         let vpnInstance: PrototypeVPN
         if PlatformEnvironment.isTesting {
             vpnInstance = PrototypeVPN(tunnel: PreviewTunnelController())
@@ -46,8 +48,15 @@ final class AppServices {
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
             object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.loginItem.refresh()
                     await self?.vpn.refresh()
                     await self?.vpn.updateDueProfiles()
+                }
+            })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.vpn.network.setConnectionActive(false)
                 }
             })
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(

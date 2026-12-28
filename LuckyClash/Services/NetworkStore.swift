@@ -66,6 +66,12 @@ final class NetworkStore {
     private(set) var lastUpdated: Date?
     private(set) var errorMessage: String?
     private(set) var isRunning = false
+    private(set) var activeTrafficConsumers: Set<String> = []
+    private(set) var isConnectionActive = false
+
+    var hasTrafficConsumers: Bool {
+        !activeTrafficConsumers.isEmpty
+    }
 
     @ObservationIgnored private let live: ClashLiveClient
     @ObservationIgnored private var supervisor: Task<Void, Never>?
@@ -103,6 +109,34 @@ final class NetworkStore {
                 Task { @MainActor [weak self] in self?.handleDisconnect(message) }
             }
         )
+    }
+
+    // MARK: - Consumer Lifecycle
+
+    /// Reference-counted traffic/stream consumer registration. When at least one
+    /// consumer is enabled and the tunnel connection is active, the live stream
+    /// stays running; when no consumers remain or the connection drops, the
+    /// stream stops immediately with zero polling.
+    func setTrafficMonitorEnabled(owner: String, enabled: Bool) {
+        if enabled {
+            activeTrafficConsumers.insert(owner)
+        } else {
+            activeTrafficConsumers.remove(owner)
+        }
+        syncConsumers()
+    }
+
+    func setConnectionActive(_ active: Bool) {
+        isConnectionActive = active
+        syncConsumers()
+    }
+
+    private func syncConsumers() {
+        if isConnectionActive && !activeTrafficConsumers.isEmpty {
+            start()
+        } else {
+            stop()
+        }
     }
 
     // MARK: - Lifecycle

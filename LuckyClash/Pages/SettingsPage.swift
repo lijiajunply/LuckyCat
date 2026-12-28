@@ -5,10 +5,47 @@ struct SettingsPage: View {
     let vpn: PrototypeVPN
     let onShowProfile: (UUID) -> Void
     @AppStorage(ClashDelayRequest.timeoutKey) private var delayTimeout = ClashDelayRequest.defaultTimeout
+    #if os(macOS)
+    @AppStorage(MenuBarSpeedPreferences.showSpeedKey) private var showMenuBarSpeed = MenuBarSpeedPreferences.defaultShowSpeed
+    @AppStorage(MenuBarSpeedPreferences.styleKey) private var menuBarSpeedStyle = MenuBarSpeedPreferences.defaultStyle
+    @State private var fallbackLoginItem = MacLoginItemService()
+    private var loginItem: MacLoginItemService {
+        AppServices.current?.loginItem ?? fallbackLoginItem
+    }
+    #endif
 
     var body: some View {
         NavigationStack {
             PlatformGroupedContent {
+                #if os(macOS)
+                Section("通用与桌面") {
+                    Toggle("登录时自动启动 LuckyClash", isOn: Binding(
+                        get: { loginItem.isEnabled },
+                        set: { loginItem.setEnabled($0) }
+                    ))
+                    .disabled(loginItem.busy)
+                    HStack {
+                        Text(loginItem.status.description)
+                            .font(.platformFootnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if loginItem.status.needsSystemSettingsAction {
+                            Button("前往系统设置 → 登录项") {
+                                loginItem.openSystemSettings()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    Toggle("菜单栏显示实时网速", isOn: $showMenuBarSpeed)
+                    Picker("菜单栏网速样式", selection: $menuBarSpeedStyle) {
+                        ForEach(MenuBarSpeedStyle.allCases) { style in
+                            Text(style.title).tag(style.rawValue)
+                        }
+                    }
+                    .disabled(!showMenuBarSpeed)
+                }
+                #endif
+
                 Section("配置与资源") {
                     NavigationLink {
                         CustomProfileBuilderView(vpn: vpn)
@@ -35,13 +72,11 @@ struct SettingsPage: View {
                     } label: {
                         Label("资源管理", systemImage: "externaldrive")
                     }
-                    #if !os(macOS)
                     NavigationLink {
                         ProxyShareView(vpn: vpn)
                     } label: {
                         Label("局域网共享", systemImage: "wifi")
                     }
-                    #endif
                     NavigationLink {
                         AdvancedNetworkView(vpn: vpn)
                     } label: {
@@ -93,7 +128,6 @@ struct SettingsPage: View {
                     } label: {
                         Label("配置兼容性", systemImage: "doc.text")
                     }
-                    #if !os(macOS)
                     NavigationLink {
                         NetworkQualityView()
                     } label: {
@@ -104,9 +138,8 @@ struct SettingsPage: View {
                     } label: {
                         Label("DNS 排查", systemImage: "magnifyingglass")
                     }
-                    #endif
                     NavigationLink {
-                        DiagnosticsView(log: vpn.diagnostics)
+                        DiagnosticsView(log: vpn.diagnostics, vpn: vpn)
                     } label: {
                         Label("本地诊断", systemImage: "stethoscope")
                     }
@@ -122,6 +155,9 @@ struct SettingsPage: View {
             .platformGroupedList()
             #endif
             .navigationTitle("设置")
+            #if os(macOS)
+            .onAppear { loginItem.refresh() }
+            #endif
         }
         .toast(vpn.toast)
     }

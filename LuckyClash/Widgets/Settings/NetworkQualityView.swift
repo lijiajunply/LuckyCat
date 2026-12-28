@@ -183,6 +183,7 @@ struct NetworkQualityView: View {
                 if let result = diagnostics.stunResult { Text(result).textSelection(.enabled) }
             }
         }
+        .platformGroupedForm()
         .navigationTitle("网络质量")
         .onDisappear {
             diagnostics.cancelQuality()
