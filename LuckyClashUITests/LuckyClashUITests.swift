@@ -135,7 +135,7 @@ final class LuckyClashUITests: XCTestCase {
     }
 
     @MainActor
-    func testChatGPTAssistantOpensFromMitMSettings() {
+    func testMitMSettingsHidesMacOnlyAIAssistant() {
         let app = XCUIApplication()
         app.launch()
         let settings = app.tabBars.buttons["设置"]
@@ -147,11 +147,7 @@ final class LuckyClashUITests: XCTestCase {
         management.tap()
         XCTAssertTrue(app.navigationBars["MitM 与脚本模块"].waitForExistence(timeout: 5))
         let assistant = app.buttons["Apple Intelligence 与 ChatGPT 接入助手"]
-        for _ in 0..<4 where !assistant.isHittable { app.swipeUp() }
-        XCTAssertTrue(assistant.isHittable)
-        assistant.tap()
-        XCTAssertTrue(app.navigationBars["Apple Intelligence 与 ChatGPT"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["已启用模块"].exists)
+        XCTAssertFalse(assistant.waitForExistence(timeout: 2))
     }
 
     @MainActor

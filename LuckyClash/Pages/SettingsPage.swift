@@ -125,11 +125,13 @@ struct SettingsPage: View {
                             }
                         }
                     }
+                    #if os(macOS)
                     NavigationLink {
                         StandaloneBanRiskAuditView(vpn: vpn)
                     } label: {
                         Label("AI 风控检测与调优", systemImage: "shield.lefthalf.filled.badge.checkmark")
                     }
+                    #endif
                     NavigationLink {
                         ProvidersView(vpn: vpn)
                     } label: {

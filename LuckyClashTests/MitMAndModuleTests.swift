@@ -572,6 +572,7 @@ struct PinningGuardTests {
         #expect(!safeDiag.contains("MIGHAgEAMBMGByqGSM49AgEG"))
         #expect(!safeDiag.contains("secret123"))
 
+        #if os(macOS)
         // 3. MCP tool catalog NEVER exposes MitM enable or CA export tools
         let mitmTools = AIControlTools.catalog.filter {
             let tokens = Set($0.name.split(separator: "_").map(String.init))
@@ -580,5 +581,6 @@ struct PinningGuardTests {
         #expect(mitmTools.allSatisfy { $0.riskLevel == .readOnly })
         #expect(mitmTools.contains { $0.name == "list_mitm_modules" })
         #expect(mitmTools.contains { $0.name == "get_mitm_script_logs" })
+        #endif
     }
 }

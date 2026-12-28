@@ -56,6 +56,7 @@ nonisolated enum AIRedactor {
         return strict ? "[redacted]" : ip
     }
 
+    #if os(macOS)
     static func summarizeArguments(_ arguments: [String: AIJSONValue]) -> String {
         guard !arguments.isEmpty else { return "{}" }
         let encoder = JSONEncoder()
@@ -70,4 +71,5 @@ nonisolated enum AIRedactor {
         }
         return text
     }
+    #endif
 }

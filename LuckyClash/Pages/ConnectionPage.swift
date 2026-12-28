@@ -13,7 +13,6 @@ struct ConnectionPage: View {
     @State private var showingServiceStatus = false
     @State private var detection = OutboundIPDetection()
     @State private var services = ServiceAvailability()
-    @State private var dualStack = DualStackDetection()
 
     let vpn: PrototypeVPN
     var onImportFile: () -> Void
@@ -168,12 +167,10 @@ struct ConnectionPage: View {
             .onAppear { refreshDetectionIfNeeded() }
             .onChange(of: vpn.status) { _, status in
                 services.cancel()
-                dualStack.cancel()
                 refreshDetection(after: status)
             }
             .onChange(of: vpn.routeRevision) { _, _ in
                 services.cancel()
-                dualStack.cancel()
                 guard !isRunningForPreviews else { return }
                 detection.invalidate()
                 if vpn.routeChangesInFlight == 0, [.connected, .disconnected].contains(vpn.status) {
@@ -386,15 +383,20 @@ struct ConnectionPage: View {
         return parts.joined(separator: " · ")
     }
 
+    private var visibleServiceTargets: [ServiceTarget] {
+        ServiceTarget.generalTargets
+    }
+
     private var serviceSummaryText: String {
-        let total = ServiceTarget.allCases.count
+        let targets = visibleServiceTargets
+        let total = targets.count
         if services.isChecking {
             return services.results.isEmpty ? "检测中…" : "检测中 \(services.results.count)/\(total)"
         }
         if services.results.isEmpty {
             return "未检测"
         }
-        let reachable = services.results.values.filter { $0.status == .reachable }.count
+        let reachable = targets.compactMap { services.results[$0] }.filter { $0.status == .reachable }.count
         return "\(reachable)/\(total) 可连接"
     }
 
@@ -475,50 +477,13 @@ struct ConnectionPage: View {
     // MARK: - Network detection
 
     private var isRefreshingNetworkDetection: Bool {
-        detection.isChecking || services.isChecking || dualStack.isChecking
+        detection.isChecking || services.isChecking
     }
 
     private func refreshNetworkDetection() {
         guard !PlatformEnvironment.isTesting else { return }
         detection.refresh()
-        services.refresh()
-        dualStack.refresh()
-    }
-
-    private var riskAssessment: BanRiskAssessment {
-        let profile = vpn.library.selectedProfile
-        let activeGroupName = profile?.clashGroup
-        let group = activeGroupName.flatMap { name in
-            profile?.clashGroups?.first { $0.name == name }
-        }
-        let hasFixed = profile.flatMap { p in
-            activeGroupName.flatMap { vpn.fixedMember(in: $0, profile: p) }
-        } != nil
-        let profileSnapshot = profile.map { _ in
-            ProfileRiskSnapshot(
-                trafficMode: vpn.library.trafficMode,
-                activeGroupName: activeGroupName,
-                activeGroupType: group?.type,
-                hasFixedMember: hasFixed
-            )
-        }
-        return BanRiskEvaluator.evaluate(
-            outbound: detection.report,
-            recentCountries: detection.recentCountryCodes,
-            dualStack: dualStack.report,
-            services: services.results,
-            overrides: profile?.overrides ?? vpn.library.overrides ?? .empty,
-            tunnel: TunnelRiskSnapshot.current(),
-            profile: profileSnapshot
-        )
-    }
-
-    private func riskColor(_ level: BanRiskAssessment.Level) -> Color {
-        switch level {
-        case .low: .green
-        case .medium: .orange
-        case .high: .red
-        }
+        services.refresh(targets: visibleServiceTargets)
     }
 
     @ViewBuilder private var networkDetectionSection: some View {
@@ -559,39 +524,8 @@ struct ConnectionPage: View {
                 }
             }
 
-            NavigationLink {
-                BanRiskAuditView(
-                    vpn: vpn,
-                    detection: detection,
-                    services: services,
-                    dualStack: dualStack
-                )
-            } label: {
-                let assessment = riskAssessment
-                HStack(spacing: 10) {
-                    Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                        .foregroundStyle(riskColor(assessment.level))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("AI 封号风险与调优")
-                            .foregroundStyle(.primary)
-                        Text(
-                            assessment.actionableRemediations.isEmpty
-                                ? "查看 Claude / ChatGPT 探测与双栈检测"
-                                : "可优化 \(assessment.actionableRemediations.count) 项防风控配置"
-                        )
-                        .font(.platformCaption)
-                        .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    Text(assessment.level.title)
-                        .font(.platformCaption.weight(.semibold))
-                        .foregroundStyle(riskColor(assessment.level))
-                }
-            }
-            .accessibilityIdentifier("ban-risk-audit")
-
             DisclosureGroup(isExpanded: $showingServiceStatus) {
-                ForEach(ServiceTarget.allCases) { target in
+                ForEach(visibleServiceTargets) { target in
                     HStack {
                         Text(target.displayName)
                         Spacer()
@@ -641,7 +575,7 @@ struct ConnectionPage: View {
                 .accessibilityIdentifier("refresh-network-detection")
             }
         } footer: {
-            Text("检测当前出口 IP、IPv4/IPv6 双栈一致性、AI 服务风控状态与地区限制，结果取决于当前路由。")
+            Text("检测当前出口 IP 与常用服务可用性，结果取决于当前路由。")
         }
     }
 

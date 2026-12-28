@@ -395,12 +395,12 @@ final class ServiceAvailability {
         results = [:]
     }
 
-    func refresh() {
+    func refresh(targets: [ServiceTarget] = ServiceTarget.allCases) {
         cancel()
         isChecking = true
         task = Task {
             await withTaskGroup(of: ServiceAvailabilityResult.self) { group in
-                for target in ServiceTarget.allCases {
+                for target in targets {
                     group.addTask { await ServiceAvailabilityProbe.check(target) }
                 }
                 for await result in group {

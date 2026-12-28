@@ -7,7 +7,9 @@ import Darwin
 
 @Observable
 final class PrototypeVPN {
+    #if os(macOS)
     let tuningTrial = TuningTrial()
+    #endif
     struct Traffic: Equatable {
         let received: UInt64
         let sent: UInt64

@@ -174,7 +174,11 @@ struct CloudSyncSettingsView: View {
         } header: {
             Text("端到端加密（推荐）")
         } footer: {
+            #if os(macOS)
             Text("\(sync.options.encryptionMode.description) 节点凭据与订阅链接在离开设备前经 AES-256-GCM 加密。VPN 授权、本地代理端口、局域网共享凭据与 AI 调控密钥绝不会同步。")
+            #else
+            Text("\(sync.options.encryptionMode.description) 节点凭据与订阅链接在离开设备前经 AES-256-GCM 加密。VPN 授权、本地代理端口与局域网共享凭据绝不会同步。")
+            #endif
         }
     }
 

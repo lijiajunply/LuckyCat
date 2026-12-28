@@ -33,6 +33,7 @@ struct MitMManagementView: View {
             certificateAndHostnamesSection
             modulesSection
             customRulesAndScriptsSection
+            #if os(macOS)
             Section("场景向导") {
                 NavigationLink {
                     AppleIntelligenceSetupView(vpn: vpn)
@@ -40,6 +41,7 @@ struct MitMManagementView: View {
                     Label("Apple Intelligence 与 ChatGPT 接入助手", systemImage: "apple.intelligence")
                 }
             }
+            #endif
             safetyNoticeSection
         }
         #if !os(macOS)

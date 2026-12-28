@@ -6,7 +6,6 @@ import UIKit
 struct LuckyClashApp: App {
     @UIApplicationDelegateAdaptor(IOSAppDelegate.self) private var appDelegate
     @MainActor static let vpn = PrototypeVPN()
-    @MainActor static let aiControl = AIControlService(vpn: vpn)
     @AppStorage(AppAppearance.modeKey) private var appearance = "system"
     @AppStorage(AppAppearance.accentKey) private var accentHex = AppAppearance.defaultAccent
 
