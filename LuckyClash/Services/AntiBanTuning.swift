@@ -128,6 +128,7 @@ nonisolated enum AntiBanTuning {
             && tunnel.queryMode == "ipv4-only"
             && overrides.dnsIPv6 == false
         let dnsHardened = hasSafeDNSHardening(in: overrides)
+            && overrides.proxyServerNameservers == directProxyServerNameservers
         let preset = AntiBanDNSPreset.detect(from: overrides.fallback)
         let sniffer = overrides.sniffer == true
         let quic = isBlockingQUIC(in: overrides)
@@ -135,7 +136,7 @@ nonisolated enum AntiBanTuning {
 
         var pinned: [AIServiceGroup: String] = [:]
         for group in AIServiceGroup.allCases {
-            if let node = pinnedNode(for: group, in: overrides.prependRules) {
+            if let (node, _) = pinBlock(for: group, in: overrides.prependRules) {
                 pinned[group] = node
             }
         }
@@ -168,7 +169,8 @@ nonisolated enum AntiBanTuning {
 
         // Clean up any foreign DoH preset previously written to `nameservers`,
         // which can deadlock proxy-node resolution on mainland networks.
-        if AntiBanDNSPreset.detect(from: next.nameservers) != .keepConfig {
+        let legacyDNS = AntiBanDNSPreset.detect(from: next.nameservers) != .keepConfig
+        if legacyDNS {
             next.nameservers = nil
         }
 
@@ -184,8 +186,10 @@ nonisolated enum AntiBanTuning {
                 next.fallback = nil
             }
         } else {
-            if next.dnsMode == .fakeIP { next.dnsMode = nil }
-            if next.dnsRespectRules == true { next.dnsRespectRules = nil }
+            if legacyDNS || next.proxyServerNameservers == directProxyServerNameservers {
+                if next.dnsMode == .fakeIP { next.dnsMode = nil }
+                if next.dnsRespectRules == true { next.dnsRespectRules = nil }
+            }
             if next.proxyServerNameservers == directProxyServerNameservers {
                 next.proxyServerNameservers = nil
             }
@@ -202,15 +206,9 @@ nonisolated enum AntiBanTuning {
         }
 
         // Managed prepend rules (QUIC + STUN + AI service pins)
-        let managedDomains = Set(AIServiceGroup.allCases.flatMap(\.domains).map { $0.lowercased() })
-        let managedStaticRules = Set(([quicRejectRule] + stunRejectRules).map(normalizeRule))
-        let preserved = next.prependRules.filter { rule in
-            if managedStaticRules.contains(normalizeRule(rule)) { return false }
-            if let parsed = parseDomainSuffixRule(rule), managedDomains.contains(parsed.domain) {
-                return false
-            }
-            return true
-        }
+        var preserved = removingPinBlocks(from: next.prependRules)
+        let managedStaticRules = Set(([quicRejectRule] + (isBlockingSTUN(in: base) ? stunRejectRules : [])).map(normalizeRule))
+        preserved.removeAll { managedStaticRules.contains(normalizeRule($0)) }
 
         var managed: [String] = []
         if state.blockQUIC {
@@ -240,8 +238,13 @@ nonisolated enum AntiBanTuning {
         let currentIPv6 = defaults.string(forKey: TunnelNetworkOptions.ipv6Mode) ?? "config"
         let currentQuery = defaults.string(forKey: TunnelNetworkOptions.queryMode) ?? "config"
 
-        let targetIPv6 = state.blockIPv6Leak ? "disabled" : (currentIPv6 == "disabled" ? "config" : currentIPv6)
-        let targetQuery = state.blockIPv6Leak ? "ipv4-only" : (currentQuery == "ipv4-only" ? "config" : currentQuery)
+        // The tuning switch writes both settings together. Leave independent
+        // tunnel preferences intact when saving unrelated changes.
+        guard state.blockIPv6Leak || (currentIPv6 == "disabled" && currentQuery == "ipv4-only") else {
+            return false
+        }
+        let targetIPv6 = state.blockIPv6Leak ? "disabled" : "config"
+        let targetQuery = state.blockIPv6Leak ? "ipv4-only" : "config"
 
         let changed = (targetIPv6 != currentIPv6) || (targetQuery != currentQuery)
         if changed {
@@ -251,38 +254,42 @@ nonisolated enum AntiBanTuning {
         return changed
     }
 
-    static func recommended(from current: AntiBanTuningState) -> AntiBanTuningState {
-        var next = current
-        next.blockIPv6Leak = true
-        next.hardenDNS = true
-        if next.dnsPreset == .keepConfig {
-            next.dnsPreset = .cloudflareDoH
-        }
-        next.enableSniffer = true
-        next.blockQUIC = true
-        next.blockSTUNLeak = true
-        return next
+    static func compatible(from current: AntiBanTuningState) -> AntiBanTuningState {
+        AntiBanTuningState(
+            blockIPv6Leak: false,
+            hardenDNS: false,
+            dnsPreset: .keepConfig,
+            enableSniffer: false,
+            blockQUIC: false,
+            blockSTUNLeak: false,
+            pinnedNodes: current.pinnedNodes
+        )
     }
 
-    /// Returns a copy of `global` with any AI service node-pinning rules removed.
-    /// Pinning rules reference profile-specific node names and must never live
-    /// in global overrides, otherwise switching to another profile crashes Clash.
+    private static func removingPinBlocks(from rules: [String]) -> [String] {
+        var remaining = rules
+        for group in AIServiceGroup.allCases {
+            if let (_, range) = pinBlock(for: group, in: remaining) {
+                remaining.removeSubrange(range)
+            }
+        }
+        return remaining
+    }
+
+    /// Older versions also pinned individual domains to subscription banners.
+    /// Keep independent user routes, including DIRECT and custom groups.
     static func stripAIPinningRules(from global: ConfigurationOverrides) -> ConfigurationOverrides {
-        let managedDomains = Set(AIServiceGroup.allCases.flatMap(\.domains).map { $0.lowercased() })
+        let managedDomains = Set(AIServiceGroup.allCases.flatMap(\.domains))
         var next = global
-        next.prependRules = next.prependRules.filter { rule in
+        next.prependRules = removingPinBlocks(from: global.prependRules).filter { rule in
             guard let parsed = parseDomainSuffixRule(rule) else { return true }
-            return !managedDomains.contains(parsed.domain)
+            return !managedDomains.contains(parsed.domain) || !isInformationalNodeName(parsed.target)
         }
         return next
     }
 
     static func hasAIPinningRules(in overrides: ConfigurationOverrides) -> Bool {
-        let managedDomains = Set(AIServiceGroup.allCases.flatMap(\.domains).map { $0.lowercased() })
-        return overrides.prependRules.contains { rule in
-            guard let parsed = parseDomainSuffixRule(rule) else { return false }
-            return managedDomains.contains(parsed.domain)
-        }
+        stripAIPinningRules(from: overrides).prependRules != overrides.prependRules
     }
 
     /// Common subscription metadata placeholder node names (traffic remaining,
@@ -326,7 +333,7 @@ nonisolated enum AntiBanTuning {
 
     /// Picks the best default static node for quick pinning: prefers the
     /// profile's currently selected node if it is a valid static node.
-    static func preferredStaticNode(for profile: Profile?) -> String? {
+    @MainActor static func preferredStaticNode(for profile: Profile?) -> String? {
         let candidates = staticNodeNames(for: profile)
         if let selected = profile?.selectedOutboundName, candidates.contains(selected) {
             return selected
@@ -337,13 +344,19 @@ nonisolated enum AntiBanTuning {
         return candidates.first
     }
 
-    private static func pinnedNode(for group: AIServiceGroup, in rules: [String]) -> String? {
-        let domains = Set(group.domains.map { $0.lowercased() })
-        for rule in rules {
-            guard let parsed = parseDomainSuffixRule(rule),
-                  domains.contains(parsed.domain),
-                  !parsed.target.isEmpty else { continue }
-            return parsed.target
+    // Only the complete, ordered block written by apply is a service pin.
+    // A custom rule for openai.com must never expand to chatgpt.com on save.
+    private static func pinBlock(for group: AIServiceGroup, in rules: [String]) -> (String, Range<Int>)? {
+        let domains = group.domains
+        for start in rules.indices {
+            let end = start + domains.count
+            guard end <= rules.count,
+                  let first = parseDomainSuffixRule(rules[start]),
+                  first.domain == domains.first else { continue }
+            let expected = domains.map { "DOMAIN-SUFFIX,\($0),\(first.target)" }
+            if rules[start..<end].elementsEqual(expected) {
+                return (first.target, start..<end)
+            }
         }
         return nil
     }

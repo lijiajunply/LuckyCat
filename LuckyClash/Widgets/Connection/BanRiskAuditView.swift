@@ -21,6 +21,7 @@ struct BanRiskAuditView: View {
         blockSTUNLeak: false,
         pinnedNodes: [:]
     )
+    @State private var mode: TuningMode = .defaultMode
     @State private var saving = false
     @State private var hydrated = false
     @State private var pendingSave: AntiBanTuningState?
@@ -46,6 +47,13 @@ struct BanRiskAuditView: View {
     private var hasLegacyGlobalConflict: Bool {
         AntiBanTuning.hasAIPinningRules(in: globalOverrides)
             || AntiBanDNSPreset.detect(from: globalOverrides.nameservers) != .keepConfig
+    }
+
+    private var canRestoreCompatibility: Bool {
+        tuning != AntiBanTuning.compatible(from: tuning)
+            || AntiBanDNSPreset.detect(from: profileOverrides.nameservers) != .keepConfig
+            || profileOverrides.proxyServerNameservers == AntiBanTuning.directProxyServerNameservers
+            || (tunnelSnapshot.ipv6Mode == "disabled" && tunnelSnapshot.queryMode == "ipv4-only")
     }
 
     private var tunnelSnapshot: TunnelRiskSnapshot {
@@ -94,6 +102,7 @@ struct BanRiskAuditView: View {
     var body: some View {
         PlatformGroupedContent {
             summarySection
+            modeSection
             claudeChecklistSection
             findingsSection
             aiServicesSection
@@ -108,6 +117,7 @@ struct BanRiskAuditView: View {
         #if !os(macOS)
         .platformGroupedList()
         #endif
+        .disabled(vpn.tuningTrial.running)
         .navigationTitle("风控检测与调优")
         .platformInlineTitle()
         .toolbar {
@@ -131,18 +141,25 @@ struct BanRiskAuditView: View {
                 runFullAudit()
             }
         }
+        .onChange(of: vpn.status) { _, status in
+            if status == .disconnected { needsReconnectForTUN = false }
+        }
         .onChange(of: vpn.library.selectedProfileID) { _, _ in
+            mode = .defaultMode
             pendingSave = nil
             syncTuningFromStore()
             statusMessage = nil
             errorMessage = nil
         }
+        .onChange(of: vpn.tuningTrial.running) { _, running in
+            if !running { syncTuningFromStore() }
+        }
         .onChange(of: tuning) { _, newValue in
-            guard hydrated, selectedProfile != nil, hasUnsavedTuning else { return }
+            guard !vpn.tuningTrial.running, hydrated, selectedProfile != nil, hasUnsavedTuning else { return }
             enqueueSave(newValue)
         }
         .onDisappear {
-            if hydrated, selectedProfile != nil, hasUnsavedTuning {
+            if !vpn.tuningTrial.running, hydrated, selectedProfile != nil, hasUnsavedTuning {
                 enqueueSave(tuning)
             }
         }
@@ -199,13 +216,16 @@ struct BanRiskAuditView: View {
                 .padding(.vertical, 2)
             }
 
-            if !assessment.actionableRemediations.isEmpty, selectedProfile != nil {
+            if !vpn.isActive, selectedProfile != nil, canRestoreCompatibility {
                 Button {
-                    applyRecommendedTuning()
+                    restoreOfflineCompatibility()
                 } label: {
-                    Label("一键应用推荐防风控方案", systemImage: "wand.and.stars")
+                    Label("离线恢复兼容设置（不检测）", systemImage: "wand.and.stars")
                 }
                 .disabled(saving || vpn.busy || vpn.switchingProfile)
+                Text("撤销当前配置的网络调优，保留 AI 节点锁定。TUN 的 IPv4 限制会对所有配置解除。若仍无法连接，请将对应服务改为「跟随默认分流」。")
+                    .font(.platformCaption)
+                    .foregroundStyle(.secondary)
             }
 
             if let statusMessage {
@@ -230,6 +250,68 @@ struct BanRiskAuditView: View {
             Text("综合评估")
         } footer: {
             Text("结合出口 IP 纯净度、IPv4/IPv6 双栈一致性、AI 服务实测风控头与当前分流策略综合评估。")
+        }
+    }
+
+    private var modeSection: some View {
+        Section {
+            Picker("调优模式", selection: $mode) {
+                ForEach(TuningMode.allCases) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(mode.detail)
+                .font(.platformFootnote)
+                .foregroundStyle(.secondary)
+            if mode != .compatible {
+                if vpn.library.trafficMode == .rule, let node = AntiBanTuning.preferredStaticNode(for: selectedProfile) {
+                    Text("未锁定的 AI 服务将固定到「\(node)」。")
+                        .font(.platformCaption)
+                } else {
+                    Text("当前没有可用的规则模式静态节点，将保留原有分流。")
+                        .font(.platformCaption)
+                        .foregroundStyle(.orange)
+                }
+            }
+            if let profile = selectedProfile, profile.resolvedEngine == .clash,
+               vpn.isRunningProfile(profile.id), vpn.status == .connected || vpn.tuningTrial.running {
+                Button {
+                    let chosen = mode
+                    statusMessage = nil
+                    errorMessage = nil
+                    Task {
+                        await vpn.tuningTrial.apply(chosen, vpn: vpn)
+                        syncTuningFromStore()
+                        if vpn.tuningTrial.failure == nil {
+                            needsReconnectForTUN = false
+                        }
+                        if vpn.status == .connected { runFullAudit() }
+                    }
+                } label: {
+                    Label("应用\(mode.rawValue)模式并检测", systemImage: "checkmark.shield")
+                }
+                .disabled(saving || needsReconnectForTUN || hasUnsavedTuning || vpn.busy || vpn.switchingProfile || vpn.routeChangesInFlight > 0)
+            } else if !vpn.tuningTrial.running {
+                Text("请先连接当前 Clash 配置，再应用模式并检测。")
+                    .font(.platformFootnote)
+                    .foregroundStyle(.secondary)
+            }
+            if vpn.tuningTrial.profileID == selectedProfile?.id {
+                if let progress = vpn.tuningTrial.progress {
+                    HStack {
+                        if vpn.tuningTrial.running { ProgressView().controlSize(.small) }
+                        Text(progress).font(.platformFootnote)
+                    }
+                }
+                if let failure = vpn.tuningTrial.failure {
+                    Text(failure).font(.platformFootnote).foregroundStyle(.red)
+                }
+            }
+        } header: {
+            Text("调优模式 · 推荐均衡")
+        } footer: {
+            Text("应用模式前后对比 T3 Code、Codex 等公开 HTTPS 入口，连续两次变差时自动回滚。无法验证登录后的会话。IPv6 设置影响所有配置，变更时会短暂断开并重连。下方手动调整独立保存。")
         }
     }
 
@@ -543,7 +625,7 @@ struct BanRiskAuditView: View {
             Toggle(isOn: $tuning.blockIPv6Leak) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("防 IPv6 泄漏")
-                    Text("禁用 TUN IPv6、强制仅 IPv4 查询并关闭 DNS IPv6。")
+                    Text("所有配置将仅使用 IPv4 查询，可能导致仅支持 IPv6 的服务无法访问。")
                         .font(.platformCaption)
                         .foregroundStyle(.secondary)
                 }
@@ -574,7 +656,7 @@ struct BanRiskAuditView: View {
             Toggle(isOn: $tuning.blockQUIC) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("阻断 QUIC（UDP 443）")
-                    Text("强制回落至 TCP/TLS，避免 UDP 出口不一致或不稳定。")
+                    Text("全局拦截 UDP 443。依赖 QUIC 且不支持 TCP 回退的 App 可能无法连接。")
                         .font(.platformCaption)
                         .foregroundStyle(.secondary)
                 }
@@ -778,8 +860,8 @@ struct BanRiskAuditView: View {
         dualStack.refresh()
     }
 
-    private func applyRecommendedTuning() {
-        let recommended = AntiBanTuning.recommended(from: tuning)
+    private func restoreOfflineCompatibility() {
+        let recommended = AntiBanTuning.compatible(from: tuning)
         tuning = recommended
         enqueueSave(recommended)
     }
@@ -799,6 +881,7 @@ struct BanRiskAuditView: View {
     }
 
     private func cleanupLegacyGlobalConflict() {
+        vpn.tuningTrial.clearResult()
         saving = true
         statusMessage = nil
         errorMessage = nil
@@ -827,8 +910,6 @@ struct BanRiskAuditView: View {
             if next.dnsPreset == .keepConfig { next.dnsPreset = .cloudflareDoH }
         case .enableSniffer:
             next.enableSniffer = true
-        case .blockQUIC:
-            next.blockQUIC = true
         case .blockSTUNLeak:
             next.blockSTUNLeak = true
         case .pinAINodes:
@@ -856,6 +937,7 @@ struct BanRiskAuditView: View {
     }
 
     private func saveTuning(_ state: AntiBanTuningState) {
+        vpn.tuningTrial.clearResult()
         guard let profile = selectedProfile else {
             errorMessage = "请先选择一个配置。"
             return
@@ -874,7 +956,6 @@ struct BanRiskAuditView: View {
                 waited += 1
             }
 
-            let tunChanged = AntiBanTuning.applyTunnelOptions(state)
             let latestProfileOverrides = vpn.library.profiles
                 .first(where: { $0.id == targetProfileID })?.overrides ?? .empty
             let updatedProfileOverrides = AntiBanTuning.apply(state, to: latestProfileOverrides)
@@ -894,7 +975,8 @@ struct BanRiskAuditView: View {
                     try await vpn.saveOverrides(cleanedGlobal, profileID: nil)
                 }
                 try await vpn.saveOverrides(updatedProfileOverrides, profileID: targetProfileID)
-                needsReconnectForTUN = tunChanged && vpn.isActive
+                let tunChanged = AntiBanTuning.applyTunnelOptions(state)
+                needsReconnectForTUN = vpn.isActive && (needsReconnectForTUN || tunChanged)
                 statusMessage = needsReconnectForTUN
                     ? "已保存到「\(targetProfileName)」；TUN IPv6 参数需重连 VPN 后生效。"
                     : "已将防风控配置保存到「\(targetProfileName)」。"
@@ -913,10 +995,13 @@ struct BanRiskAuditView: View {
     }
 
     private func reconnectForTUN() async {
-        vpn.disconnect()
-        try? await Task.sleep(for: .milliseconds(600))
-        await vpn.connect()
-        needsReconnectForTUN = false
+        guard let id = selectedProfile?.id else { return }
+        do {
+            try await TuningTrial.reconnect(vpn, id: id)
+            needsReconnectForTUN = !vpn.isActive
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func levelColor(_ level: BanRiskAssessment.Level) -> Color {
@@ -978,7 +1063,6 @@ struct BanRiskAuditView: View {
         case .blockIPv6Leak: "一键开启防 IPv6 泄漏"
         case .hardenDNS: "一键开启防 DNS 泄漏"
         case .enableSniffer: "一键开启流量嗅探"
-        case .blockQUIC: "一键阻断 QUIC"
         case .blockSTUNLeak: "一键开启防 WebRTC / STUN 泄漏"
         case .pinAINodes: staticNodes.isEmpty ? "请先选择包含静态节点的配置" : "快速锁定 AI 静态节点"
         }

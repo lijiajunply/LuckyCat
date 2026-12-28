@@ -108,6 +108,16 @@ nonisolated enum DualStackProbe {
     static let ednsURL = URL(string: "https://edns.ip-api.com/json")!
     static let domesticSTUNServer = "stun.miwifi.com:3478"
 
+    static func checkIPv6Leak() async -> Bool {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 8
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        async let v4 = fetchTrace(url: ipv4TraceURL, session: session)
+        async let v6 = fetchTrace(url: ipv6TraceURL, session: session)
+        return await DualStackReport(ipv4: v4, ipv6: v6, checkedAt: .now).hasIPv6Leak
+    }
+
     static func check() async -> DualStackReport {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 6
@@ -274,7 +284,6 @@ nonisolated enum RiskRemediation: String, Equatable, Sendable {
     case blockIPv6Leak
     case hardenDNS
     case enableSniffer
-    case blockQUIC
     case blockSTUNLeak
     case pinAINodes
 }
@@ -628,7 +637,7 @@ nonisolated enum BanRiskEvaluator {
             ))
         }
 
-        // 6. Sniffer & QUIC (UDP 443)
+        // 6. Sniffer. QUIC support alone is not evidence of a leak.
         if overrides.sniffer != true {
             score += 6
             findings.append(RiskFinding(
@@ -639,17 +648,6 @@ nonisolated enum BanRiskEvaluator {
                 remediation: .enableSniffer
             ))
         }
-        if !AntiBanTuning.isBlockingQUIC(in: overrides) {
-            score += 5
-            findings.append(RiskFinding(
-                id: "quic",
-                title: "未阻断 QUIC（UDP 443）",
-                detail: "部分节点 UDP 转发出口与 TCP 不一致或丢包严重，阻断 UDP 443 可强制浏览器与 App 回落到更稳定的 TCP/TLS 代理。",
-                severity: .advisory,
-                remediation: .blockQUIC
-            ))
-        }
-
         // 7. Timezone & language environment advisory (read-only)
         if let outbound, let exitTZName = outbound.timezone,
            let exitTZ = TimeZone(identifier: exitTZName) {
@@ -699,11 +697,11 @@ nonisolated enum BanRiskEvaluator {
         switch level {
         case .high:
             summary = actionableCount > 0
-                ? "存在高封号风险项，建议立即更换合规纯净节点并应用下方 \(actionableCount) 项防风控调优。"
+                ? "存在高封号风险项，建议更换合规纯净节点。下方有 \(actionableCount) 项可单独尝试的调优。"
                 : "存在高封号风险项，建议立即切换至支持的纯净静态节点。"
         case .medium:
             summary = actionableCount > 0
-                ? "存在中度风控隐患，可通过下方 \(actionableCount) 项可调配项进一步降低封号概率。"
+                ? "存在中度风控隐患，下方有 \(actionableCount) 项可单独尝试的调优。"
                 : "存在中度风控隐患，建议保持单一稳定出口并避免频繁切换地区。"
         case .low:
             summary = actionableCount > 0

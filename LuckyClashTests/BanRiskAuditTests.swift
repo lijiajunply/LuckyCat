@@ -93,7 +93,7 @@ struct BanRiskAuditTests {
         #expect(assessment.findings.contains { $0.id == "dynamic-group" })
         #expect(assessment.actionableRemediations.contains(.blockIPv6Leak))
         #expect(assessment.actionableRemediations.contains(.hardenDNS))
-        #expect(assessment.actionableRemediations.contains(.blockQUIC))
+        #expect(!assessment.findings.contains { $0.id == "quic" })
     }
 
     @Test func evaluatorReportsLowRiskWhenHardenedAndResidential() {
@@ -110,16 +110,14 @@ struct BanRiskAuditTests {
             source: "ipquery.io",
             checkedAt: .now
         )
-        let state = AntiBanTuning.recommended(
-            from: AntiBanTuningState(
-                blockIPv6Leak: false,
-                hardenDNS: false,
-                dnsPreset: .keepConfig,
-                enableSniffer: false,
-                blockQUIC: false,
-                blockSTUNLeak: false,
-                pinnedNodes: [.claude: "US-Static-01"]
-            )
+        let state = AntiBanTuningState(
+            blockIPv6Leak: true,
+            hardenDNS: true,
+            dnsPreset: .cloudflareDoH,
+            enableSniffer: true,
+            blockQUIC: true,
+            blockSTUNLeak: true,
+            pinnedNodes: [.claude: "US-Static-01"]
         )
         let overrides = AntiBanTuning.apply(state, to: .empty)
         let assessment = BanRiskEvaluator.evaluate(
@@ -216,7 +214,33 @@ struct BanRiskAuditTests {
         #expect(cleared.prependRules == base.prependRules)
     }
 
-    @Test func recommendedTuningProducesValidClashConfigWithoutDNSDeadlock() throws {
+    @Test func compatibilityPreservesPartialRulesAndIndependentSettings() throws {
+        var custom = ConfigurationOverrides.empty
+        custom.prependRules = [
+            "DOMAIN-SUFFIX,openai.com,DIRECT",
+            "DOMAIN-SUFFIX,chatgpt.com,Proxy",
+            AntiBanTuning.stunRejectRules[0]
+        ]
+        custom.dnsMode = .fakeIP
+        custom.dnsRespectRules = true
+        custom.proxyServerNameservers = ["192.168.1.1"]
+        let suite = "BanRiskAuditTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ipv4-only", forKey: TunnelNetworkOptions.queryMode)
+        var tuned = custom
+        tuned.prependRules.insert(AntiBanTuning.quicRejectRule, at: 0)
+        let current = AntiBanTuning.readState(overrides: tuned, tunnel: .current(defaults: defaults))
+        #expect(current.pinnedNodes.isEmpty)
+        #expect(!AntiBanTuning.hasAIPinningRules(in: custom))
+        #expect(AntiBanTuning.stripAIPinningRules(from: custom) == custom)
+        let restored = AntiBanTuning.compatible(from: current)
+        #expect(AntiBanTuning.apply(restored, to: tuned) == custom)
+        #expect(!AntiBanTuning.applyTunnelOptions(restored, defaults: defaults))
+        #expect(defaults.string(forKey: TunnelNetworkOptions.queryMode) == "ipv4-only")
+    }
+
+    @Test func compatibilityTuningRestoresLegacyProfileAndTunnelSettings() throws {
         let baseYAML = """
         mode: rule
         proxies:
@@ -238,28 +262,47 @@ struct BanRiskAuditTests {
         var legacyBroken = ConfigurationOverrides.empty
         legacyBroken.dnsMode = .fakeIP
         legacyBroken.dnsRespectRules = true
-        legacyBroken.nameservers = AntiBanDNSPreset.cloudflareDoH.nameservers
 
-        let recommended = AntiBanTuning.recommended(
-            from: AntiBanTuning.readState(
-                overrides: legacyBroken,
-                tunnel: TunnelRiskSnapshot(ipv6Mode: "config", queryMode: "config", bypassPrivate: false)
-            )
+        let legacy = AntiBanTuningState(
+            blockIPv6Leak: true,
+            hardenDNS: true,
+            dnsPreset: .cloudflareDoH,
+            enableSniffer: true,
+            blockQUIC: true,
+            blockSTUNLeak: true,
+            pinnedNodes: [.chatGPT: "US-Static-01"]
         )
-        let applied = AntiBanTuning.apply(recommended, to: legacyBroken)
+        let customRule = "DOMAIN-SUFFIX,example.org,DIRECT"
+        legacyBroken.prependRules = [customRule]
+        var tuned = AntiBanTuning.apply(legacy, to: legacyBroken)
+        tuned.nameservers = AntiBanDNSPreset.cloudflareDoH.nameservers
+        let recommended = AntiBanTuning.compatible(from: legacy)
+        let applied = AntiBanTuning.apply(recommended, to: tuned)
         #expect(applied.nameservers == nil)
-        #expect(applied.proxyServerNameservers == AntiBanTuning.directProxyServerNameservers)
-        #expect(applied.fallback == AntiBanDNSPreset.cloudflareDoH.nameservers)
+        #expect(applied.proxyServerNameservers == nil)
+        #expect(applied.fallback == nil)
+        #expect(applied.dnsMode == nil)
+        #expect(applied.dnsRespectRules == nil)
+        #expect(applied.dnsIPv6 == nil)
+        #expect(applied.sniffer == nil)
+        #expect(applied.prependRules.contains(customRule))
+
+        let suite = "BanRiskAuditTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(AntiBanTuning.applyTunnelOptions(legacy, defaults: defaults))
+        #expect(AntiBanTuning.applyTunnelOptions(recommended, defaults: defaults))
+        #expect(defaults.string(forKey: TunnelNetworkOptions.ipv6Mode) == "config")
+        #expect(defaults.string(forKey: TunnelNetworkOptions.queryMode) == "config")
 
         let composed = try ClashOverridePipeline.compose(baseYAML, global: applied, profile: .empty)
         var validationError: NSError?
         let valid = ClashValidateConfigShape(composed, &validationError)
         #expect(valid, "Clash rejected composed YAML: \(validationError?.localizedDescription ?? "unknown")")
-        #expect(composed.contains("proxy-server-nameserver"))
-        #expect(composed.contains("223.5.5.5"))
-        #expect(composed.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"))
-        #expect(composed.contains("AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT"))
-        #expect(composed.contains("DOMAIN-KEYWORD,stun,REJECT"))
+        #expect(composed.contains("DOMAIN-SUFFIX,openai.com,US-Static-01"))
+        #expect(!composed.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"))
+        #expect(!composed.contains("AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT"))
+        #expect(!composed.contains("DOMAIN-KEYWORD,stun,REJECT"))
     }
 
     @Test func detectsAnthropicSplitExitsSTUNLeakAndAkileHosting() throws {
